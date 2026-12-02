@@ -3,6 +3,8 @@ import MonthlyDataEntryForm from './MonthlyDataEntryForm'
 import MonthlyDashboard from "./MonthlyDashboard"
 import DataEntryForm from './DataEntryForm'
 import WeeklyDashboard from './WeeklyDashboard'
+import CsrRosterManager from './CsrRosterManager'
+import { fetchRoster, nameKey } from './csrRoster'
 import { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { supabase } from "./supabaseClient";
 import {
@@ -207,11 +209,13 @@ function useSupabaseData() {
         supabase.from("monthly_performance_entries").select("*").eq("status","submitted").order("created_at", { ascending: false }),
         supabase.from("qa_entries").select("*").order("created_at", { ascending: false }),
         supabase.from("coaching_logs").select("*").order("updated_at", { ascending: false }),
-        supabase.from("csr_roster").select("csr_name, team"),
+        fetchRoster(),
       ]);
       if (perfRes.error) throw perfRes.error;
       const rosterMap = {};
-      (rosterRes.data || []).forEach(r => { if (r.csr_name && r.team) rosterMap[r.csr_name] = r.team; });
+      const rosterRows = rosterRes.rows || [];
+      rosterRows.forEach(r => { if (r.csr_name && r.team) rosterMap[r.csr_name] = r.team; });
+      const inactiveNames = rosterRows.filter(r => !r.active).map(r => r.csr_name);
       const weeklyData = (perfRes.data || []).map(r => {
         const team = resolveTeam(r, rosterMap);
         return { ...r, team, csr_id: r.csr_name, source: "weekly", total_rate: r.final_score || 0, kra_scale: r.kra_total || 0, behavioral_scale: r.bi_score || 0, conversion_score: r.conversion_kpi_score ? r.conversion_kpi_score * 100 : 0, rmo_score: r.rmo_kpi_score ? r.rmo_kpi_score * 100 : 0, rts_score: r.rts_kpi_score ? r.rts_kpi_score * 100 : 0, delivery_success_score: r.delivery_success_kpi_score ? r.delivery_success_kpi_score * 100 : 0, upsell_score: r.upsell_kpi_score ? r.upsell_kpi_score * 100 : 0, attendance_score: r.attendance_kpi_score ? r.attendance_kpi_score * 20 : 0, esc_score: r.esc_kpi_score ? r.esc_kpi_score * 100 : 0 };
@@ -224,7 +228,7 @@ function useSupabaseData() {
       const qaData = (qaRes.data || []).map(r => ({ ...r, csr_id: r.csr_name, team: resolveTeam(r, rosterMap) }));
       const coachingLogs = coachingRes.data || [];
       const allTeams = [...new Set(performanceData.map(r => r.team).filter(t => t && t !== "Unknown"))].sort();
-      setState({ status: "success", data: { performanceData, qaData, coachingLogs, allTeams, csrRoster: rosterRes.data || [] }, error: null, loadedAt: new Date().toLocaleTimeString() });
+      setState({ status: "success", data: { performanceData, qaData, coachingLogs, allTeams, csrRoster: rosterRows, inactiveNames }, error: null, loadedAt: new Date().toLocaleTimeString() });
     } catch (err) {
       setState({ status: "error", data: null, error: err.message, loadedAt: null });
     }
@@ -496,11 +500,33 @@ function LastTouchBadge({ record }) {
   );
 }
 
+// ── Inactive CSRs ─────────────────────────────────────────────────────────────
+// Inactive CSRs keep all their records. They're hidden from current views by
+// default; the toggle below brings them back for historical reporting.
+const ANALYTICS_PAGES = ["overview","ranking","kpi","team","comparison","qa"];
+const isInactiveCSR = (data, name) => !!data?.inactiveSet?.has(nameKey(name));
+function InactiveTag() {
+  return <span style={{ marginLeft:6, fontSize:9, fontWeight:800, padding:"1px 7px", borderRadius:99, background:"#EEF1F6", color:"#6D7892", border:"1px solid #E2E8F3", letterSpacing:"0.04em", verticalAlign:"middle" }}>INACTIVE</span>;
+}
+function InactiveToggleBar({ count, show, onToggle }) {
+  return (
+    <div style={{ padding:"14px 28px 0", background:"#fdf8f0" }}>
+      <div style={{ display:"flex", alignItems:"center", gap:10, padding:"8px 14px", borderRadius:10, background:"#FFFFFF", border:`1px solid ${BRAND.border}`, fontSize:12, color:BRAND.muted }}>
+        <Users size={13} color={BRAND.violet} />
+        <span>{show ? `Including ${count} inactive CSR${count > 1 ? "s" : ""} (historical view).` : `${count} inactive CSR${count > 1 ? "s are" : " is"} hidden. Their records are kept.`}</span>
+        <button onClick={onToggle} style={{ marginLeft:"auto", padding:"4px 12px", borderRadius:8, fontSize:12, fontWeight:700, cursor:"pointer", fontFamily:"inherit", background: show ? BRAND.violet : "#FFFFFF", color: show ? "#FFFFFF" : BRAND.violet, border:`1px solid ${BRAND.violet}` }}>
+          {show ? "Hide inactive" : "Show inactive"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 const NAV_GROUPS = [
   { label: "Overview", items: [{ id:"overview", label:"Executive Overview", icon:Home }] },
   { label: "Performance", items: [{ id:"ranking", label:"CSR Ranking", icon:BarChart2 }, { id:"kpi", label:"KPI Breakdown", icon:Target }, { id:"team", label:"Team Performance", icon:Layers }, { id:"comparison", label:"Quarter Comparison", icon:GitCompare }] },
   { label: "Quality & Coaching", items: [{ id:"coaching", label:"Coaching Tracker", icon:BookOpen }, { id:"qa", label:"QA Audit Log", icon:ClipboardList }] },
-  { label: "Data Entry", items: [{ id:"weekly", label:"Weekly Scorecard", icon:Star }, { id:"dataentry", label:"Weekly Entry", icon:ClipboardList, restricted:true }, { id:"monthly", label:"Monthly Dashboard", icon:Calendar }, { id:"monthlyentry", label:"Monthly Entry", icon:Calendar, restricted:true }] },
+  { label: "Data Entry", items: [{ id:"weekly", label:"Weekly Scorecard", icon:Star }, { id:"dataentry", label:"Weekly Entry", icon:ClipboardList, restricted:true }, { id:"monthly", label:"Monthly Dashboard", icon:Calendar }, { id:"monthlyentry", label:"Monthly Entry", icon:Calendar, restricted:true }, { id:"roster", label:"CSR Roster", icon:Users, restricted:true }] },
   { label: "System", items: [{ id:"roadmap", label:"Roadmap", icon:Rocket }] },
 ];
 
@@ -753,7 +779,7 @@ function CSRRanking({ data, onSelectCSR }) {
                   : filtered.map((c,i) => (
                     <tr key={c.csr_name+i} style={{ ...tdBase(i), transition:"background 0.1s" }} onMouseEnter={e=>e.currentTarget.style.background="#fdf3d8"} onMouseLeave={e=>e.currentTarget.style.background=tdBase(i).background}>
                       <td style={{ padding:"10px 12px", color:"#a89070", fontWeight:700, fontSize:10 }}>{i+1}</td>
-                      <td style={{ padding:"10px 12px" }}><button onClick={() => onSelectCSR(c)} style={{ color:"#c9a84c", fontWeight:700, background:"none", border:"none", cursor:"pointer", fontSize:12, whiteSpace:"nowrap" }}>{c.csr_name}</button></td>
+                      <td style={{ padding:"10px 12px" }}><button onClick={() => onSelectCSR(c)} style={{ color:"#c9a84c", fontWeight:700, background:"none", border:"none", cursor:"pointer", fontSize:12, whiteSpace:"nowrap" }}>{c.csr_name}</button>{isInactiveCSR(data, c.csr_name) && <InactiveTag />}</td>
                       <td style={{ padding:"10px 12px", color:"#7a6a50", fontSize:11, whiteSpace:"nowrap" }}>{c.team}</td>
                       <td style={{ padding:"10px 12px", color:"#a89070", fontSize:11 }}>{c.month||"—"}</td>
                       <td style={{ padding:"10px 12px" }}>{c.week === "Monthly" ? <span style={{ fontSize:10, padding:"2px 8px", borderRadius:99, background:"#eff6ff", color:"#1d4ed8", border:"1px solid #bfdbfe", fontWeight:700 }}>Monthly</span> : <span style={{ color:"#a89070", fontSize:11 }}>{c.week||"—"}</span>}</td>
@@ -782,7 +808,7 @@ function CSRRanking({ data, onSelectCSR }) {
                   : quarterAgg.map((c,i) => (
                     <tr key={c.csr_name+c.quarter+i} style={tdBase(i)}>
                       <td style={{ padding:"10px 12px", color:"#a89070", fontWeight:700, fontSize:10 }}>{i+1}</td>
-                      <td style={{ padding:"10px 12px" }}><button onClick={() => onSelectCSR(c)} style={{ color:"#c9a84c", fontWeight:700, background:"none", border:"none", cursor:"pointer", fontSize:12, whiteSpace:"nowrap" }}>{c.csr_name}</button></td>
+                      <td style={{ padding:"10px 12px" }}><button onClick={() => onSelectCSR(c)} style={{ color:"#c9a84c", fontWeight:700, background:"none", border:"none", cursor:"pointer", fontSize:12, whiteSpace:"nowrap" }}>{c.csr_name}</button>{isInactiveCSR(data, c.csr_name) && <InactiveTag />}</td>
                       <td style={{ padding:"10px 12px", color:"#7a6a50", fontSize:11, whiteSpace:"nowrap" }}>{c.team}</td>
                       <td style={{ padding:"10px 12px", color:"#7a6a50" }}>{c.quarter||"—"}</td>
                       <td style={{ padding:"10px 12px", color:"#a89070", fontSize:10.5 }}>{c.monthsIncluded}</td>
@@ -820,7 +846,7 @@ function CSRProfile({ csr, data, onBack }) {
         <div style={{ display:"flex", alignItems:"flex-start", gap:20 }}>
           <div style={{ width:60, height:60, borderRadius:16, background:"linear-gradient(135deg,#c9a84c,#e8c96b)", display:"flex", alignItems:"center", justifyContent:"center", color:"#12101f", fontSize:20, fontWeight:900, flexShrink:0 }}>{(csr.csr_name||"").split(" ").map(n=>n[0]).slice(0,2).join("")}</div>
           <div style={{ flex:1 }}>
-            <div style={{ display:"flex", alignItems:"center", gap:10, flexWrap:"wrap" }}><h2 style={{ fontSize:20, fontWeight:900, color:"#1a1510", margin:0 }}>{csr.csr_name}</h2><StatusBadge status={getStatus(csr.total_rate)} /></div>
+            <div style={{ display:"flex", alignItems:"center", gap:10, flexWrap:"wrap" }}><h2 style={{ fontSize:20, fontWeight:900, color:"#1a1510", margin:0 }}>{csr.csr_name}</h2><StatusBadge status={getStatus(csr.total_rate)} />{isInactiveCSR(data, csr.csr_name) && <InactiveTag />}</div>
             <p style={{ color:"#7a6a50", fontSize:13, marginTop:4 }}>{csr.team} · Rank #{rank} of {allAgg.length}</p>
             {csr.last_updated_by && <div style={{ marginTop:6 }}><LastTouchBadge record={csr} /></div>}
           </div>
@@ -1334,6 +1360,7 @@ const PAGE_CONFIG = {
   profile:      { title:"CSR Profile",             subtitle:"Individual performance details" },
   monthly:      { title:"Monthly Dashboard",       subtitle:"Monthly scorecard per CSR" },
   monthlyentry: { title:"Monthly Data Entry",      subtitle:"Monthly CSR performance evaluation · Week 1–4" },
+  roster:       { title:"CSR Roster",              subtitle:"Add CSRs · mark inactive when they leave · records are kept" },
 };
 
 export default function App() {
@@ -1345,6 +1372,25 @@ export default function App() {
   const handleSelectCSR = (csr) => { setSelectedCSR(csr); setPage("profile"); };
   const handleNav = (id) => { setPage(id); if (id !== "profile") setSelectedCSR(null); };
   const handleRefresh = useCallback(() => { setIsRefreshing(true); retry(); setTimeout(() => setIsRefreshing(false), 1500); }, [retry]);
+  const [showInactive, setShowInactive] = useState(false);
+
+  // fullData = everyone (profiles, historical view). activeData = inactive CSRs removed.
+  const { fullData, activeData, hiddenCount } = useMemo(() => {
+    if (!data) return { fullData: data, activeData: data, hiddenCount: 0 };
+    const inactiveSet = new Set((data.inactiveNames || []).map(nameKey));
+    const fullData = { ...data, inactiveSet };
+    if (!inactiveSet.size) return { fullData, activeData: fullData, hiddenCount: 0 };
+    const keep = r => !inactiveSet.has(nameKey(r.csr_name));
+    const performanceData = data.performanceData.filter(keep);
+    const activeData = {
+      ...fullData, performanceData,
+      qaData: data.qaData.filter(keep),
+      allTeams: [...new Set(performanceData.map(r => r.team).filter(t => t && t !== "Unknown"))].sort(),
+    };
+    const hiddenCount = new Set(data.performanceData.filter(r => !keep(r)).map(r => nameKey(r.csr_name))).size;
+    return { fullData, activeData, hiddenCount };
+  }, [data]);
+  const viewData = showInactive ? fullData : activeData;
 
   if (authLoading) {
     return (
@@ -1374,21 +1420,25 @@ export default function App() {
           {page==="dataentry"    && (isEntryEditor(user) ? <DataEntryForm user={user} /> : <EntryAccessRestricted />)}
          {page==="monthly"      && <MonthlyDashboard user={user} />}
           {page==="monthlyentry" && (isEntryEditor(user) ? <MonthlyDataEntryForm user={user} /> : <EntryAccessRestricted />)}
+          {page==="roster"       && (isEntryEditor(user) ? <CsrRosterManager user={user} onChanged={retry} /> : <EntryAccessRestricted />)}
           {page==="roadmap"      && <RoadmapCard />}
-          {page!=="dataentry" && page!=="roadmap" && page!=="weekly" && page!=="monthly" && page!=="monthlyentry" && (
+          {page!=="dataentry" && page!=="roadmap" && page!=="weekly" && page!=="monthly" && page!=="monthlyentry" && page!=="roster" && (
             <>
               {status==="loading" && <PageLoadingState pageName={cfg.title} />}
               {status==="error"   && <ErrorState error={error} onRetry={retry} />}
               {status==="success" && (
                 <>
-                  {page==="overview"   && <ExecutiveOverview   data={data} onSelectCSR={handleSelectCSR} />}
-                  {page==="ranking"    && <CSRRanking          data={data} onSelectCSR={handleSelectCSR} />}
-                  {page==="profile"    && selectedCSR && <CSRProfile csr={selectedCSR} data={data} onBack={() => handleNav("ranking")} />}
-                  {page==="kpi"        && <KPIBreakdown        data={data} />}
-                  {page==="coaching"   && <CoachingTracker     data={data} user={user} />}
-                  {page==="comparison" && <QuarterComparison   data={data} />}
-                  {page==="team"       && <TeamPerformance     data={data} />}
-                  {page==="qa"         && <QAAuditLog          data={data} />}
+                  {hiddenCount > 0 && ANALYTICS_PAGES.includes(page) && (
+                    <InactiveToggleBar count={hiddenCount} show={showInactive} onToggle={() => setShowInactive(s => !s)} />
+                  )}
+                  {page==="overview"   && <ExecutiveOverview   data={viewData} onSelectCSR={handleSelectCSR} />}
+                  {page==="ranking"    && <CSRRanking          data={viewData} onSelectCSR={handleSelectCSR} />}
+                  {page==="profile"    && selectedCSR && <CSRProfile csr={selectedCSR} data={fullData} onBack={() => handleNav("ranking")} />}
+                  {page==="kpi"        && <KPIBreakdown        data={viewData} />}
+                  {page==="coaching"   && <CoachingTracker     data={activeData} user={user} />}
+                  {page==="comparison" && <QuarterComparison   data={viewData} />}
+                  {page==="team"       && <TeamPerformance     data={viewData} />}
+                  {page==="qa"         && <QAAuditLog          data={viewData} />}
                 </>
               )}
             </>
