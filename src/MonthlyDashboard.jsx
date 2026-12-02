@@ -1,8 +1,14 @@
-import { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from "react";
+import { useState, useEffect, useMemo, useCallback } from "react";
 import { supabase } from "./supabaseClient";
 import { isEntryEditor } from "./authHelpers";
 import MonthlyDataEntryForm from "./MonthlyDataEntryForm";
 import DataEntryForm from "./DataEntryForm";
+import {
+  scalePct, kpiPct, gradePct, fmt, fmtPct, isNum, ratePct, fmtPeso,
+  PASSING_PCT, KRA_WEIGHT, BI_WEIGHT, overallPct, isPassing, getStatus,
+  saveElementAsImage, safeName, Scorecard, ScaledCanvas, CANVAS_W,
+} from "./Scorecard";
+import { useCsrRoster } from "./csrRoster";
 
 const DEFAULT_CSR_NAMES = [
   "ALPHE BALAKID","CEDRIC JOSH DENIEGA","CHYNNA TORNO","ERVIN ESCARDA",
@@ -42,42 +48,7 @@ function monthsBetween(fromIdx, toIdx) {
 const rangeShort = (months) =>
   months.length === 1 ? months[0].slice(0,3) : `${months[0].slice(0,3)}–${months[months.length-1].slice(0,3)}`;
 
-// ─── HELPERS ──────────────────────────────────────────────────────────────────
-function scalePct(val) { const v = parseFloat(val); return isNaN(v) ? null : (v / 5) * 100; }
-function kpiPct(val)   { const v = parseFloat(val); return isNaN(v) ? null : v * 100; }
-function gradePct(val) { const v = parseFloat(val); return isNaN(v) ? null : (v / 5) * 100; }
-function fmt(val, d=2) { return val !== null && val !== undefined ? parseFloat(val).toFixed(d) : "—"; }
-function fmtPct(val, d=2) { return val !== null && val !== undefined ? parseFloat(val).toFixed(d) + "%" : "—"; }
-const isNum = (v) => v !== null && v !== undefined && !isNaN(v);
-const ratePct = (v) => !isNum(v) ? null : (v > 1 ? v : v * 100); // handles 0.62 or 62
-
-// Philippine peso, e.g. ₱1,234,567.89
-const PHP_FMT = new Intl.NumberFormat("en-PH", { style:"currency", currency:"PHP", minimumFractionDigits:2, maximumFractionDigits:2 });
-const fmtPeso = (v) => isNum(v) ? PHP_FMT.format(v) : "—";
-
-// ── Overall % (KRA + Behavioral, out of 100%) ──
-// Passing standard: 4.0/5, equivalent to 90% overall.
-const PASSING_PCT = 90;
-const KRA_WEIGHT  = 0.5;
-const BI_WEIGHT   = 0.5;
-function overallPct(s) {
-  if (!s) return null;
-  const k = scalePct(s.kraTotal), b = scalePct(s.biScore);
-  if (k === null && b === null) return null;
-  if (k === null) return b;
-  if (b === null) return k;
-  return (k * KRA_WEIGHT + b * BI_WEIGHT) / (KRA_WEIGHT + BI_WEIGHT);
-}
-const isPassing = (pct) => isNum(pct) && pct >= PASSING_PCT;
-
-function getStatus(score) {
-  if (score === null || score === undefined) return { label:"No Data", color:"#94a3b8", bg:"#f1f5f9", border:"#e2e8f0" };
-  if (score >= 4.5) return { label:"Outstanding",      color:"#16a34a", bg:"#f0fdf4", border:"#bbf7d0" };
-  if (score >= 4.0) return { label:"Good Performance", color:"#65a30d", bg:"#f7fee7", border:"#d9f99d" };
-  if (score >= 3.5) return { label:"Needs Monitoring", color:"#d97706", bg:"#fffbeb", border:"#fde68a" };
-  if (score >= 3.0) return { label:"For Coaching",     color:"#ea580c", bg:"#fff7ed", border:"#fed7aa" };
-  return               { label:"Critical",             color:"#dc2626", bg:"#fef2f2", border:"#fecaca" };
-}
+// Scoring helpers, pass rules and colour targets are imported from Scorecard.jsx.
 
 function autoMonthlyInsight(score, weeksPresent, isMonthly) {
   const missing = isMonthly ? 0 : 4 - weeksPresent;
@@ -327,63 +298,6 @@ function downloadCSV(filename, rows) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-const safeName = (s) => s.replace(/[^\w-]+/g, "_");
-
-// ─── SAVE AS IMAGE ────────────────────────────────────────────────────────────
-// Loads html-to-image once from a CDN (no npm install needed).
-let _htmlToImage = null;
-function loadHtmlToImage() {
-  if (window.htmlToImage) return Promise.resolve(window.htmlToImage);
-  if (_htmlToImage) return _htmlToImage;
-  _htmlToImage = new Promise((resolve, reject) => {
-    const s = document.createElement("script");
-    s.src = "https://cdn.jsdelivr.net/npm/html-to-image@1.11.11/dist/html-to-image.js";
-    s.async = true;
-    s.onload = () => window.htmlToImage ? resolve(window.htmlToImage) : reject(new Error("html-to-image failed to load"));
-    s.onerror = () => { _htmlToImage = null; reject(new Error("Could not load the image library. Check your internet connection.")); };
-    document.head.appendChild(s);
-  });
-  return _htmlToImage;
-}
-
-// Saves ONLY the scorecard element as one PNG (no app nav, no buttons, no page breaks).
-// The monthly card is a fixed 1536 × 1024 canvas, so its PNG is always 3:2
-// (3072 × 2048 at pixelRatio 2), whatever the screen size.
-async function saveElementAsImage(el, filename) {
-  if (!el) return;
-  const lib = await loadHtmlToImage();
-
-  // Let wide tables expand so nothing is cut off by horizontal scroll.
-  const scrollers = Array.from(el.querySelectorAll("*")).filter(n => n.style && n.style.overflowX === "auto");
-  scrollers.forEach(n => { n.dataset.prevOverflow = n.style.overflowX; n.style.overflowX = "visible"; });
-
-  const width  = Math.max(el.scrollWidth, el.offsetWidth);
-  const height = el.scrollHeight;
-  const opts = {
-    backgroundColor: "#f8fafc",
-    pixelRatio: 2,                 // sharp text when zoomed
-    width, height,
-    style: { margin:"0", maxWidth:"none", width: width + "px", transform:"none" },
-    filter: (node) => !(node.classList && node.classList.contains("no-print")),
-    cacheBust: true,
-  };
-
-  try {
-    let dataUrl;
-    try {
-      dataUrl = await lib.toPng(el, opts);
-    } catch (e) {
-      // Retry without embedding web fonts (some browsers block cross-origin font CSS)
-      dataUrl = await lib.toPng(el, { ...opts, skipFonts: true });
-    }
-    const a = document.createElement("a");
-    a.href = dataUrl;
-    a.download = filename;
-    document.body.appendChild(a); a.click(); a.remove();
-  } finally {
-    scrollers.forEach(n => { n.style.overflowX = n.dataset.prevOverflow; delete n.dataset.prevOverflow; });
-  }
-}
 
 // ─── SHARED STYLES ────────────────────────────────────────────────────────────
 const card = (extra={}) => ({
@@ -709,310 +623,6 @@ const headerStyle = {
   marginBottom:16, display:"flex", alignItems:"center", gap:24, flexWrap:"wrap",
 };
 
-// ─── MONTHLY ONE-PAGE SCORECARD ───────────────────────────────────────────────
-// Drawn on a fixed 1536 × 1024 (3:2) canvas and scaled to fit the screen, so the
-// on-screen card, the saved PNG and every CSR's card all keep the same proportions.
-export const CANVAS_W = 1536;
-export const CANVAS_H = 1024;
-const SIDEBAR_W = 400;
-
-const SC = {
-  navy:"#0f1f4b", ink:"#1e293b", muted:"#475569", faint:"#94a3b8", line:"#d9dee7",
-  good:"#0f8a5f", goodBg:"#e4f5ef", goodBd:"#a7dcc8", goodChip:"#c8ecdf",
-  bad:"#c0261c", badBg:"#fde6d2",
-  warn:"#e07b00", warnBg:"#fdebd3",
-  bar:"#1d4ed8", track:"#e5e9f0",
-};
-// Basis panel colours: value turns red when it misses its target, green otherwise.
-const BASIS_TARGETS = {
-  rtsMaxPct: 18,   // RTS %: under 18% green, 18% or more red
-  dsrMinPct: 82,   // Delivery Success: 82% or more green, under 82% red
-  rmoMinPct: 85,   // RMO Rate: 85% or more green, under 85% red
-  escMin:    21,   // ESC Points: 21 or more green, under 21 red
-  roasMin:   6.0,  // Conversion (ROAS): 6.0 or more green, under 6.0 red
-  upsMinPct: 30,   // Upsell Rate: 30% or more green, under 30% red
-};
-const scLabel = { fontSize:23, fontWeight:800, color:SC.navy, textTransform:"uppercase", letterSpacing:"0.01em", lineHeight:1.15 };
-const ellipsis = { whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" };
-
-// Scales a fixed-size child to the available width, keeping its aspect ratio.
-export function ScaledCanvas({ children }) {
-  const outerRef = useRef(null);
-  const [scale, setScale] = useState(1);
-  useLayoutEffect(() => {
-    const el = outerRef.current;
-    if (!el) return;
-    const update = () => setScale(Math.min(1, el.clientWidth / CANVAS_W));
-    update();
-    const ro = new ResizeObserver(update);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
-  return (
-    <div ref={outerRef} style={{ width:"100%", maxWidth:CANVAS_W, margin:"0 auto" }}>
-      <div style={{ position:"relative", height:CANVAS_H * scale, overflow:"hidden", borderRadius:14 * scale, boxShadow:"0 2px 14px rgba(15,31,75,0.10)" }}>
-        <div style={{ position:"absolute", top:0, left:0, width:CANVAS_W, height:CANVAS_H, transform:`scale(${scale})`, transformOrigin:"top left" }}>
-          {children}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// Pools KPI + behavioral percentages; behavior items with equal scores are merged
-// (e.g. "Behavior: Accountability & Initiative").
-function scorecardHighlights(s) {
-  const items = [
-    { name:"Verified Calls",   val: gradePct(s.bi1) },
-    { name:"Follow-Ups / RMO", val: s.rmoScore },
-    { name:"ROAS Performance", val: s.convScore },
-    { name:"RTS Compliance",   val: s.rtsScore },
-    { name:"Upsell Rate",      val: s.upsScore },
-    { name:"Delivery Success", val: s.dsrScore },
-    { name:"Accountability", group:"Behavior", val: gradePct(s.bi2) },
-    { name:"Initiative",     group:"Behavior", val: gradePct(s.bi3) },
-    { name:"Self-Care",      group:"Behavior", val: gradePct(s.bi5) },
-  ].filter(i => isNum(i.val));
-
-  const merged = [];
-  items.forEach(i => {
-    const twin = i.group && merged.find(m => m.group === i.group && Math.abs(m.val - i.val) < 0.005);
-    if (twin) twin.names.push(i.name);
-    else merged.push({ ...i, names:[i.name] });
-  });
-  const pool = merged.map(m => ({ label: m.group ? `${m.group}: ${m.names.join(" & ")}` : m.name, val: m.val }));
-
-  const strengths = [...pool].sort((a,b) => b.val - a.val).slice(0, 3);
-  const focus = pool.filter(p => !strengths.includes(p)).sort((a,b) => a.val - b.val).slice(0, 4);
-  return { strengths, focus };
-}
-
-function ScCell({ children, first }) {
-  return (
-    <div style={{ height:"74%", minWidth:0, display:"flex", flexDirection:"column", justifyContent:"center", gap:4,
-      padding: first ? "0 16px 0 0" : "0 16px", borderLeft: first ? "none" : `2px solid ${SC.line}` }}>
-      {children}
-    </div>
-  );
-}
-
-function ScMark({ ok, size=26 }) {
-  return (
-    <span style={{ width:size, height:size, borderRadius:999, flexShrink:0, display:"inline-flex", alignItems:"center", justifyContent:"center",
-      background: ok ? SC.goodChip : "#fbd9c9", color: ok ? SC.good : SC.bad, fontSize:size*0.62, fontWeight:900, lineHeight:1 }}>
-      {ok ? "✓" : "✕"}
-    </span>
-  );
-}
-
-function ScWeek({ week, rec }) {
-  const score = rec ? parseFloat(rec.final_score) : null;
-  const has = isNum(score);
-  const ok = has && score >= 4.0;
-  return (
-    <div style={{ flex:1, height:112, borderRadius:12, display:"flex", flexDirection:"column", alignItems:"center", justifyContent:"center", gap:6,
-      background: ok ? SC.goodBg : "transparent", border:`1.5px solid ${ok ? SC.goodBd : "transparent"}` }}>
-      <div style={{ fontSize:21, fontWeight:800, color:SC.navy }}>{week.toUpperCase()}</div>
-      <div style={{ fontSize:32, fontWeight:900, lineHeight:1, color: !has ? SC.faint : ok ? SC.good : SC.warn }}>
-        {has ? score.toFixed(2) : "—"} / 5
-      </div>
-      <div style={{ display:"inline-flex", alignItems:"center", gap:6, padding:"4px 12px", borderRadius:999,
-        background: !has ? "#eef1f5" : ok ? SC.goodChip : SC.badBg, fontSize:14, fontWeight:800, color:SC.navy }}>
-        {has && <ScMark ok={ok} size={18} />}
-        {!has ? "NO DATA" : ok ? "MEETS STANDARD" : "BELOW STANDARD"}
-      </div>
-    </div>
-  );
-}
-
-function ScHighlights({ title, sub, bg, color, items, empty }) {
-  return (
-    <div style={{ minWidth:0 }}>
-      <div style={{ background:bg, borderRadius:999, padding:"9px 20px", marginBottom:10, ...ellipsis }}>
-        <span style={{ fontSize:21, fontWeight:900, color:SC.navy, textTransform:"uppercase" }}>{title} </span>
-        <span style={{ fontSize:17, color:SC.ink }}>{sub}</span>
-      </div>
-      {items.length ? items.map(it => (
-        <div key={it.label} style={{ display:"flex", justifyContent:"space-between", alignItems:"baseline", gap:12, padding:"5px 16px" }}>
-          <span style={{ fontSize:20, fontWeight:600, color:SC.navy, minWidth:0, ...ellipsis }}>{it.label}</span>
-          <span style={{ fontSize:24, fontWeight:800, color, flexShrink:0 }}>{fmtPct(it.val)}</span>
-        </div>
-      )) : <div style={{ fontSize:17, color:SC.faint, padding:"6px 16px" }}>{empty}</div>}
-    </div>
-  );
-}
-
-export function MonthlyScorecard({ csr, month, year, s, isMonthlySource }) {
-  const pct = overallPct(s);
-  const has = pct !== null;
-  const pass = isPassing(pct);
-  const gap = has ? pct - PASSING_PCT : null;
-  const verdict = !has ? "NO DATA" : pass ? "PASSED" : "BELOW PASSING";
-  const tone = !has ? { fg:SC.muted, bg:"#eef1f5" } : pass ? { fg:SC.good, bg:SC.goodBg } : { fg:SC.bad, bg:SC.badBg };
-  const status = getStatus(s.finalScore);
-  const { strengths, focus } = scorecardHighlights(s);
-  const insight = autoMonthlyInsight(s.finalScore, s.weeksPresent, isMonthlySource);
-
-  // Long names shrink so they always fit on one line.
-  const nameSize = Math.max(30, Math.min(52, Math.floor(700 / (0.66 * Math.max(csr.length, 1)))));
-  const bigPct = (v, base) => { const t = fmtPct(v); return { text:t, size: t.length > 6 ? base - 8 : base }; };
-  const overallTxt = bigPct(pct, 60);
-  const kraTxt = bigPct(scalePct(s.kraTotal), 50);
-  const biTxt  = bigPct(scalePct(s.biScore), 50);
-
-  const basisWord = isMonthlySource ? "Total" : "Avg";
-  const rtsP = isNum(s.rtsRaw) ? s.rtsRaw * 100 : null;
-  const dsrP = isNum(s.dsrRaw) ? s.dsrRaw * 100 : null;
-  const rmoP = ratePct(s.rmoRaw);
-  const upsP = ratePct(s.upsRaw);
-  const B = BASIS_TARGETS;
-  const basis = [
-    { icon:"🚚", label:"RTS %",             val: fmtPct(rtsP),  warn: isNum(rtsP) && rtsP >= B.rtsMaxPct },
-    { icon:"✅", label:"Delivery Success",  val: fmtPct(dsrP),  warn: isNum(dsrP) && dsrP < B.dsrMinPct },
-    { icon:"📞", label:"Weekly RMO Rate",   val: fmtPct(rmoP),  warn: isNum(rmoP) && rmoP < B.rmoMinPct },
-    { icon:"⭐", label:"ESC Points",        val: isNum(s.escPoints) ? s.escPoints.toFixed(1) : "—", warn: isNum(s.escPoints) && s.escPoints < B.escMin },
-    { icon:"📈", label:"Conversion (ROAS)", val: isNum(s.convRoas) ? s.convRoas.toFixed(2) : "—",   warn: isNum(s.convRoas) && s.convRoas < B.roasMin },
-    { icon:"🏷️", label:"Upsell Rate",       val: fmtPct(upsP),  warn: isNum(upsP) && upsP < B.upsMinPct },
-    { icon:"📦", label:`${basisWord} Delivered`, val: fmtPeso(s.delivered), money:true },
-    { icon:"↩️", label:`${basisWord} Returned`,  val: fmtPeso(s.returned),  money:true },
-  ];
-  const cats = [
-    { label:"Business Process",   pct: scalePct(s.kraBP) },
-    { label:"Customer",           pct: scalePct(s.kraCust) },
-    { label:"People Development", pct: scalePct(s.kraPlp) },
-    { label:"Financial",          pct: scalePct(s.kraFin) },
-  ];
-  const rule = `1.5px solid ${SC.line}`;
-
-  return (
-    <div className="print-area" style={{
-      width:CANVAS_W, height:CANVAS_H, boxSizing:"border-box", overflow:"hidden",
-      padding:"24px 32px", background:"#fff", color:SC.ink,
-      fontFamily:"'Inter','DM Sans',system-ui,sans-serif",
-      display:"grid", gridTemplateColumns:`1fr ${SIDEBAR_W}px`, gridTemplateRows:"128px 1fr", columnGap:24, rowGap:14,
-    }}>
-      {/* ── HEADER ── */}
-      <header style={{ gridColumn:"1 / -1", display:"flex", alignItems:"center", gap:28, borderBottom:`2px solid ${SC.line}`, paddingBottom:8 }}>
-        <div style={{ maxWidth:720, minWidth:0 }}>
-          <div style={{ fontSize:24, fontWeight:800, color:SC.navy }}>MONTHLY EMPLOYEE SCORECARD</div>
-          <div style={{ fontSize:nameSize, fontWeight:900, color:SC.navy, lineHeight:1.08, ...ellipsis }}>{csr}</div>
-          <div style={{ fontSize:24, fontWeight:600, color:SC.ink, marginTop:2 }}>{month.toUpperCase()} {year}</div>
-        </div>
-        <div style={{ width:2, alignSelf:"stretch", background:SC.line, margin:"8px 0" }} />
-        <div style={{ flex:1, display:"flex", justifyContent:"center" }}>
-          <div style={{ padding:"8px 46px", borderRadius:999, background:tone.bg, color:tone.fg, fontSize:58, fontWeight:900, whiteSpace:"nowrap" }}>{verdict}</div>
-        </div>
-      </header>
-
-      {/* ── MAIN COLUMN ── */}
-      <main style={{ display:"flex", flexDirection:"column", minWidth:0, minHeight:0 }}>
-        {/* Overall result row */}
-        <div style={{ height:116, flexShrink:0, display:"grid", gridTemplateColumns:"1fr 1.15fr 1fr 1fr", alignItems:"center", borderBottom:rule }}>
-          <ScCell first>
-            <div style={scLabel}>Overall Result</div>
-            <div style={{ fontSize:overallTxt.size, fontWeight:900, lineHeight:1, color: has ? tone.fg : SC.faint }}>{overallTxt.text}</div>
-          </ScCell>
-          <ScCell>
-            <div style={{ fontSize:16.5, fontWeight:700, color:SC.ink, whiteSpace:"nowrap" }}>Passing standard: 4.0/5 or {PASSING_PCT}%</div>
-            <div style={{ fontSize:22, fontWeight:800, lineHeight:1.2, color: !has ? SC.faint : pass ? SC.good : SC.bad }}>
-              {has ? `${Math.abs(gap).toFixed(2)} percentage points ${gap >= 0 ? "above" : "below"} passing` : "No overall result yet"}
-            </div>
-          </ScCell>
-          <ScCell>
-            <div style={scLabel}>KRA Score</div>
-            <div style={{ fontSize:kraTxt.size, fontWeight:900, lineHeight:1, color:SC.navy }}>{kraTxt.text}</div>
-          </ScCell>
-          <ScCell>
-            <div style={scLabel}>Behavior Score</div>
-            <div style={{ fontSize:biTxt.size, fontWeight:900, lineHeight:1, color:SC.navy }}>{biTxt.text}</div>
-          </ScCell>
-        </div>
-
-        {/* Monthly average score row */}
-        <div style={{ height:66, flexShrink:0, display:"flex", alignItems:"center", gap:28, borderBottom:rule }}>
-          <div style={{ ...scLabel, width:340 }}>{isMonthlySource ? "Monthly Score" : "Monthly Average Score"}</div>
-          <div style={{ width:2, height:36, background:SC.line }} />
-          <div style={{ fontSize:46, fontWeight:900, color:SC.navy }}>{isNum(s.finalScore) ? s.finalScore.toFixed(2) : "—"} / 5</div>
-          <span style={{ marginLeft:"auto", padding:"6px 16px", borderRadius:999, background:status.bg, border:`1.5px solid ${status.border}`, color:status.color, fontSize:17, fontWeight:800 }}>
-            {status.label}
-          </span>
-        </div>
-
-        {/* Weekly scores row */}
-        <div style={{ height:134, flexShrink:0, display:"flex", alignItems:"center", gap:12, borderBottom:rule }}>
-          <div style={{ ...scLabel, width:200, flexShrink:0, alignSelf:"flex-start", paddingTop:14 }}>Weekly Scores</div>
-          {isMonthlySource || !s.byWeek ? (
-            <div style={{ flex:1, height:104, borderRadius:12, background:"#eff4ff", border:"1.5px solid #bfd0fb", display:"flex", flexDirection:"column", alignItems:"center", justifyContent:"center", gap:6 }}>
-              <div style={{ fontSize:24, fontWeight:800, color:SC.navy }}>📋 Full month entry · Weeks 1–4 combined</div>
-              <div style={{ fontSize:16, color:SC.muted }}>Submitted via the Monthly Data Entry form, so there are no separate weekly scores.</div>
-            </div>
-          ) : WEEKS.map(w => <ScWeek key={w} week={w} rec={s.byWeek[w]} />)}
-        </div>
-
-        {/* Legend */}
-        <div style={{ height:48, flexShrink:0, margin:"12px 0", display:"flex", alignItems:"center", border:`1.5px solid ${SC.navy}`, borderRadius:10, overflow:"hidden", fontSize:17, color:SC.ink }}>
-          <div style={{ background:SC.navy, color:"#fff", fontWeight:800, fontSize:19, padding:"0 22px", height:"100%", display:"flex", alignItems:"center" }}>LEGEND</div>
-          <div style={{ display:"flex", alignItems:"center", gap:10, padding:"0 20px", ...ellipsis }}>
-            <ScMark ok /> <span><b>PASSING STANDARD:</b> 4.0/5 = {PASSING_PCT}% or higher</span>
-          </div>
-          <div style={{ width:1.5, height:26, background:SC.line }} />
-          <div style={{ display:"flex", alignItems:"center", gap:10, padding:"0 20px", ...ellipsis }}>
-            <ScMark ok={false} /> <span><b>BELOW PASSING:</b> below 4.0/5 or below {PASSING_PCT}%</span>
-          </div>
-        </div>
-
-        {/* Category scores */}
-        <div style={{ height:196, flexShrink:0, borderBottom:rule }}>
-          <div style={{ ...scLabel, fontSize:25, marginBottom:6 }}>Category Scores</div>
-          {cats.map(c => (
-            <div key={c.label} style={{ display:"grid", gridTemplateColumns:"270px 1fr 130px", alignItems:"center", height:33 }}>
-              <span style={{ fontSize:21, fontWeight:600, color:SC.navy, paddingLeft:20 }}>{c.label}</span>
-              <div style={{ height:15, background:SC.track, borderRadius:999, overflow:"hidden" }}>
-                <div style={{ height:"100%", width:`${isNum(c.pct) ? Math.min(c.pct, 100) : 0}%`, background:SC.bar, borderRadius:999 }} />
-              </div>
-              <span style={{ fontSize:22, fontWeight:800, color: isNum(c.pct) ? SC.navy : SC.faint, textAlign:"right" }}>{fmtPct(c.pct)}</span>
-            </div>
-          ))}
-          <div style={{ fontSize:15, fontStyle:"italic", color:SC.muted, textAlign:"center", marginTop:6 }}>
-            Category percentages shown for comparison; the {PASSING_PCT}% passing standard applies to the overall result.
-          </div>
-        </div>
-
-        {/* Strengths / priority focus */}
-        <div style={{ flex:1, minHeight:0, display:"grid", gridTemplateColumns:"1fr 2px 1fr", columnGap:20, paddingTop:14 }}>
-          <ScHighlights title="Strengths:" sub="Areas of strong performance." bg={SC.goodBg} color={SC.good} items={strengths} empty="Not enough KPI data yet." />
-          <div style={{ background:SC.line }} />
-          <ScHighlights title="Priority Focus:" sub="Areas to improve next month." bg={SC.warnBg} color={SC.warn} items={focus} empty="No other KPIs to review." />
-        </div>
-      </main>
-
-      {/* ── SIDEBAR ── */}
-      <aside style={{ display:"flex", flexDirection:"column", gap:14, minWidth:0, minHeight:0 }}>
-        <div style={{ border:"1.5px solid #c9d1de", borderRadius:16, padding:"10px 14px 4px" }}>
-          <div style={{ background:SC.navy, color:"#fff", borderRadius:10, textAlign:"center", fontSize:25, fontWeight:800, padding:"11px 0", marginBottom:2 }}>
-            MONTHLY {basisWord.toUpperCase()} BASIS
-          </div>
-          {basis.map((b, i) => (
-            <div key={b.label} style={{ display:"flex", alignItems:"center", gap:12, height:61, padding:"0 4px", borderBottom: i < basis.length - 1 ? rule : "none" }}>
-              <span style={{ fontSize:24, width:30, textAlign:"center", flexShrink:0 }}>{b.icon}</span>
-              <span style={{ fontSize:20, color:SC.ink, flex:1, minWidth:0, ...ellipsis }}>{b.label}</span>
-              <span style={{ fontSize: b.money ? (b.val.length > 12 ? 18 : 22) : 26, fontWeight:800, whiteSpace:"nowrap", color: b.val === "—" ? SC.faint : b.warn ? SC.bad : SC.good }}>{b.val}</span>
-            </div>
-          ))}
-        </div>
-        <div style={{ flex:1, minHeight:0, overflow:"hidden", background:"#f6f8fb", border:rule, borderRadius:16, padding:"14px 18px", display:"flex", flexDirection:"column", gap:10 }}>
-          <div style={{ fontSize:15, fontWeight:800, color:SC.navy, letterSpacing:"0.08em" }}>❝ MONTHLY INSIGHT</div>
-          <p style={{ fontSize:15, lineHeight:1.45, color:SC.ink, margin:0 }}>{insight}</p>
-          <p style={{ fontSize:15, lineHeight:1.45, color:SC.ink, margin:0 }}><b style={{ color:SC.navy }}>🎯 Action plan:</b> {autoActionPlan(s.finalScore)}</p>
-          <div style={{ marginTop:"auto", fontSize:12, color:SC.faint }}>
-            {isMonthlySource ? "Monthly entry" : `Weekly average · ${s.weeksPresent}/4 weeks`} · Generated {new Date().toLocaleDateString()}
-          </div>
-        </div>
-      </aside>
-    </div>
-  );
-}
-
 // ─── QUARTERLY SCORECARD ──────────────────────────────────────────────────────
 const TREND_ROWS = [
   { label:"Final Score",            get:s => s.finalScore,          f:v => fmt(v), score:true },
@@ -1224,6 +834,13 @@ export default function MonthlyDashboard({ user }) {
   const [qLoading, setQLoading]               = useState(false);
   const [qError, setQError]                   = useState(null);
   const [exporting, setExporting]             = useState(false);
+
+  // Inactive CSRs stay viewable here (their history is kept), grouped at the bottom.
+  const { allNames: rosterNames, isInactive } = useCsrRoster();
+  const pickerNames = useMemo(
+    () => Array.from(new Set([...csrNames, ...rosterNames])).sort((a, b) => a.localeCompare(b)),
+    [csrNames, rosterNames]
+  );
 
   // ── EDIT MODE STATE ──
   const [editMode, setEditMode]             = useState(false);
@@ -1490,7 +1107,12 @@ export default function MonthlyDashboard({ user }) {
 
         <select value={selectedCSR} onChange={e => setSelectedCSR(e.target.value)} style={{ ...iStyle, minWidth:220 }}>
           <option value="">Select CSR…</option>
-          {csrNames.map(n => <option key={n} value={n}>{n}</option>)}
+          {pickerNames.filter(n => !isInactive(n)).map(n => <option key={n} value={n}>{n}</option>)}
+          {pickerNames.some(isInactive) && (
+            <optgroup label="Inactive (history only)">
+              {pickerNames.filter(isInactive).map(n => <option key={n} value={n}>{n}</option>)}
+            </optgroup>
+          )}
         </select>
 
         {isQuarterly ? (
@@ -1528,6 +1150,7 @@ export default function MonthlyDashboard({ user }) {
         {/* Monthly right-side controls */}
         {!isQuarterly && monthly && !editMode && (
           <div style={{ marginLeft:"auto", display:"flex", alignItems:"center", gap:10 }}>
+            {isInactive(selectedCSR) && <span style={{ padding:"4px 12px", borderRadius:999, fontSize:11, fontWeight:700, background:"#EEF1F6", border:"1.5px solid #E2E8F3", color:"#6D7892" }}>Inactive CSR</span>}
             <SourceBadge isMonthly={isMonthlySource} />
             <span style={{ fontSize:11, color:"#64748b" }}>
               {isMonthlySource
@@ -1645,12 +1268,15 @@ export default function MonthlyDashboard({ user }) {
                 </div>
               )}
               <ScaledCanvas>
-                <MonthlyScorecard
+                <Scorecard
+                  kind="monthly"
                   csr={selectedCSR}
-                  month={selectedMonth}
-                  year={scorecardYear}
+                  period={`${selectedMonth} ${scorecardYear}`}
                   s={monthly}
                   isMonthlySource={isMonthlySource}
+                  byWeek={monthly.byWeek}
+                  insight={autoMonthlyInsight(monthly.finalScore, monthly.weeksPresent, isMonthlySource)}
+                  actionPlan={autoActionPlan(monthly.finalScore)}
                 />
               </ScaledCanvas>
             </div>
