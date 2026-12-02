@@ -3,11 +3,16 @@ import { supabase } from "./supabaseClient";
 
 function calcRtsPct(d,f,r){const D=parseFloat(d)||0,F=parseFloat(f)||0,R=parseFloat(r)||0,t=D+F+R;return t===0?0:(F+R)/t;}
 function calcDeliverySuccessRate(d,f,r){const D=parseFloat(d)||0,F=parseFloat(f)||0,R=parseFloat(r)||0,t=D+F+R;return t===0?0:D/t;}
-function calcRtsKpiScore(p){if(p<=0.15)return 1.0;if(p<=0.16)return 1.0-(p-0.15)*10;if(p<=0.17)return 0.9-(p-0.16)*10;if(p<=0.18)return 0.8-(p-0.17)*10;return Math.max(0,0.7-(p-0.18)*2);}
+// RTS passing standard: ≤ 18% scores 100%. Above that, the score drops
+// 10 points per extra 1% up to 21%, then 2 points per extra 1%.
+const RTS_PASS=0.18;
+function calcRtsKpiScore(p){if(p<=RTS_PASS)return 1.0;if(p<=RTS_PASS+0.01)return 1.0-(p-RTS_PASS)*10;if(p<=RTS_PASS+0.02)return 0.9-(p-(RTS_PASS+0.01))*10;if(p<=RTS_PASS+0.03)return 0.8-(p-(RTS_PASS+0.02))*10;return Math.max(0,0.7-(p-(RTS_PASS+0.03))*2);}
 function calcEscKpiScore(e){const p=parseFloat(e);if(isNaN(p)||e==="")return null;if(p===0)return 0;if(p===21)return 1;if(p>=18)return 0.857+((p-18)/3)*(1-0.857);if(p>=15)return 0.714+((p-15)/3)*(0.857-0.714);if(p>=12)return 0.571+((p-12)/3)*(0.714-0.571);if(p>=9)return 0.428+((p-9)/3)*(0.571-0.428);if(p>=1)return 0.001+((p-1)/8)*(0.428-0.001);return 0;}
 function calcRmoKpiScore(r){const h=(parseFloat(r)||0)>1?(parseFloat(r)||0)/100:(parseFloat(r)||0);if(h>=0.85)return 1;if(h>=0.75)return 0.9+(h-0.75)/0.1*0.1;if(h>=0.65)return 0.8+(h-0.65)/0.1*0.1;if(h>=0.55)return 0.7+(h-0.55)/0.1*0.1;return 0.5;}
 function calcConversionKpiScore(j){const v=parseFloat(j)||0;if(v>=6)return 1;if(v<=1)return 0.3;return 0.3+((v-1)/5)*0.7;}
-function calcDeliverySuccessKpiScore(g){const v=parseFloat(g)||0;if(v>=0.85)return 1;if(v>=0.75)return 0.9+(v-0.75)/0.1*0.1;if(v>=0.65)return 0.8+(v-0.65)/0.1*0.1;if(v>=0.55)return 0.7+(v-0.55)/0.1*0.1;return 0.5;}
+// Delivery Success passing standard: ≥ 82% scores 100%.
+const DSR_PASS=0.82;
+function calcDeliverySuccessKpiScore(g){const v=parseFloat(g)||0;if(v>=DSR_PASS)return 1;if(v>=0.75)return 0.9+(v-0.75)/(DSR_PASS-0.75)*0.1;if(v>=0.65)return 0.8+(v-0.65)/0.1*0.1;if(v>=0.55)return 0.7+(v-0.55)/0.1*0.1;return 0.5;}
 function calcUpsellKpiScore(u){const k=(parseFloat(u)||0)>1?(parseFloat(u)||0)/100:(parseFloat(u)||0);if(k>=0.4)return 1;if(k>=0.35)return 0.9+(k-0.35)/0.05*0.1;if(k>=0.3)return 0.8+(k-0.3)/0.05*0.1;if(k>=0.25)return 0.7+(k-0.25)/0.05*0.1;if(k>=0.2)return 0.6+(k-0.2)/0.05*0.1;if(k>=0.15)return 0.5+(k-0.15)/0.05*0.1;if(k>=0.1)return 0.4+(k-0.1)/0.05*0.1;return 0.2;}
 function kpiScoreToGrade(s){const p=s*100;if(p>=100)return 5;if(p>=90)return 4;if(p>=80)return 3;if(p>=70)return 2;return 1;}
 
@@ -21,16 +26,16 @@ const KPI_SECTIONS = [
       {id:"1.1.5",dbKey:"g_1_1_5",label:"Order Risk Control Compliance — 100% adherence to verification and documentation standards",weight:0.2,kpiBasisKey:"attendanceKpiScore"},
     ]},
     { id:"2.1.0", label:"Documentation & System Compliance", weight:1, subs:[
-      {id:"2.1.1",dbKey:"g_2_1_1",label:"Customer order documentation accuracy — 100% complete records in system",weight:0.2,kpiBasisKey:"attendanceKpiScore"},
-      {id:"2.1.2",dbKey:"g_2_1_2",label:"Customer verification documentation — 100% documented verification calls",weight:0.2,kpiBasisKey:"attendanceKpiScore"},
-      {id:"2.1.3",dbKey:"g_2_1_3",label:"Policy and process compliance — 100% adherence to order processing guidelines",weight:0.2,kpiBasisKey:"attendanceKpiScore"},
-      {id:"2.1.4",dbKey:"g_2_1_4",label:"Data confidentiality and accuracy — 0 incidents of data breach or incorrect customer information",weight:0.2,kpiBasisKey:"attendanceKpiScore"},
+      {id:"2.1.1",dbKey:"g_2_1_1",label:"Customer order documentation accuracy — 100% complete records in system",weight:0.25,kpiBasisKey:"attendanceKpiScore"},
+      {id:"2.1.2",dbKey:"g_2_1_2",label:"Customer verification documentation — 100% documented verification calls",weight:0.25,kpiBasisKey:"attendanceKpiScore"},
+      {id:"2.1.3",dbKey:"g_2_1_3",label:"Policy and process compliance — 100% adherence to order processing guidelines",weight:0.25,kpiBasisKey:"attendanceKpiScore"},
+      {id:"2.1.4",dbKey:"g_2_1_4",label:"Data confidentiality and accuracy — 0 incidents of data breach or incorrect customer information",weight:0.25,kpiBasisKey:"attendanceKpiScore"},
     ]},
     { id:"3.1.0", label:"Order Processing & Workflow Integrity", weight:1, subs:[
-      {id:"3.1.1",dbKey:"g_3_1_1",label:"Order processing accuracy — ≥99% correct order handling",weight:0.2,kpiBasisKey:"rtsKpiScore"},
-      {id:"3.1.2",dbKey:"g_3_1_2",label:"Processing timeliness — Orders processed within required timeline",weight:0.2,kpiBasisKey:"rtsKpiScore"},
-      {id:"3.1.3",dbKey:"g_3_1_3",label:"RTS prevention compliance — All high-risk orders verified before processing",weight:0.2,kpiBasisKey:"rtsKpiScore"},
-      {id:"3.1.4",dbKey:"g_3_1_4",label:"Escalation compliance — 100% escalation of high-risk or uncertain cases to Team Leader",weight:0.2,kpiBasisKey:"rtsKpiScore"},
+      {id:"3.1.1",dbKey:"g_3_1_1",label:"Order processing accuracy — ≥99% correct order handling",weight:0.25,kpiBasisKey:"rtsKpiScore"},
+      {id:"3.1.2",dbKey:"g_3_1_2",label:"Processing timeliness — Orders processed within required timeline",weight:0.25,kpiBasisKey:"rtsKpiScore"},
+      {id:"3.1.3",dbKey:"g_3_1_3",label:"RTS prevention compliance — All high-risk orders verified before processing",weight:0.25,kpiBasisKey:"rtsKpiScore"},
+      {id:"3.1.4",dbKey:"g_3_1_4",label:"Escalation compliance — 100% escalation of high-risk or uncertain cases to Team Leader",weight:0.25,kpiBasisKey:"rtsKpiScore"},
     ]},
   ]},
   { type:"CUSTOMER", kraKey:"kra_customer", groups:[
@@ -50,10 +55,10 @@ const KPI_SECTIONS = [
   ]},
   { type:"FINANCIALS", kraKey:"kra_financial", groups:[
     { id:"6.1.0", label:"Sales & Profit Contribution", weight:1, subs:[
-      {id:"6.1.1",dbKey:"g_6_1_1",label:"Sales Encoding Accuracy — 100% accurate encoding",weight:0.5},
-      {id:"6.1.2",dbKey:"g_6_1_2",label:"Upselling Conversion Rate — Meet upselling target",weight:0.5,kpiBasisKey:"upsellKpiScore"},
-      {id:"6.1.3",dbKey:"g_6_1_3",label:"ROAS Performance — Maintain required ROAS level",weight:0.5,kpiBasisKey:"conversionKpiScore"},
-      {id:"6.1.4",dbKey:"g_6_1_4",label:"RTS Rate Compliance — Maintain RTS ≤ 15%",weight:0.5,kpiBasisKey:"rtsKpiScore"},
+      {id:"6.1.1",dbKey:"g_6_1_1",label:"Sales Encoding Accuracy — 100% accurate encoding",weight:0.25},
+      {id:"6.1.2",dbKey:"g_6_1_2",label:"Upselling Conversion Rate — Meet upselling target",weight:0.25,kpiBasisKey:"upsellKpiScore"},
+      {id:"6.1.3",dbKey:"g_6_1_3",label:"ROAS Performance — Maintain required ROAS level",weight:0.25,kpiBasisKey:"conversionKpiScore"},
+      {id:"6.1.4",dbKey:"g_6_1_4",label:"RTS Rate Compliance — Maintain RTS ≤ 18%",weight:0.25,kpiBasisKey:"rtsKpiScore"},
     ]},
   ]},
 ];
