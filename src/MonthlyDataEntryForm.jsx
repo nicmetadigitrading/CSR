@@ -13,12 +13,15 @@ function calcDeliverySuccessRate(delivered, forReturn, returned) {
   if (total === 0) return 0;
   return d / total;
 }
+// RTS passing standard: ≤ 18% scores 100%. Above that, the score drops
+// 10 points per extra 1% up to 21%, then 2 points per extra 1%.
+const RTS_PASS = 0.18;
 function calcRtsKpiScore(rtsPct) {
-  if (rtsPct <= 0.15) return 1.0;
-  if (rtsPct <= 0.16) return 1.0 - (rtsPct - 0.15) * 10;
-  if (rtsPct <= 0.17) return 0.9 - (rtsPct - 0.16) * 10;
-  if (rtsPct <= 0.18) return 0.8 - (rtsPct - 0.17) * 10;
-  return Math.max(0, 0.7 - (rtsPct - 0.18) * 2);
+  if (rtsPct <= RTS_PASS)        return 1.0;
+  if (rtsPct <= RTS_PASS + 0.01) return 1.0 - (rtsPct - RTS_PASS) * 10;
+  if (rtsPct <= RTS_PASS + 0.02) return 0.9 - (rtsPct - (RTS_PASS + 0.01)) * 10;
+  if (rtsPct <= RTS_PASS + 0.03) return 0.8 - (rtsPct - (RTS_PASS + 0.02)) * 10;
+  return Math.max(0, 0.7 - (rtsPct - (RTS_PASS + 0.03)) * 2);
 }
 function calcEscKpiScore(escPoints) {
   const pts = parseFloat(escPoints);
@@ -47,10 +50,12 @@ function calcConversionKpiScore(roas) {
   if (j <= 1) return 0.30;
   return 0.30 + ((j - 1) / (6 - 1)) * 0.70;
 }
+// Delivery Success passing standard: ≥ 82% scores 100%.
+const DSR_PASS = 0.82;
 function calcDeliverySuccessKpiScore(dsr) {
   const g = parseFloat(dsr) || 0;
-  if (g >= 0.85) return 1.0;
-  if (g >= 0.75) return 0.90 + (g - 0.75) / (0.85 - 0.75) * 0.10;
+  if (g >= DSR_PASS) return 1.0;
+  if (g >= 0.75) return 0.90 + (g - 0.75) / (DSR_PASS - 0.75) * 0.10;
   if (g >= 0.65) return 0.80 + (g - 0.65) / (0.75 - 0.65) * 0.10;
   if (g >= 0.55) return 0.70 + (g - 0.55) / (0.65 - 0.55) * 0.10;
   return 0.50;
@@ -95,19 +100,19 @@ const KPI_SECTIONS = [
       {
         id: "2.1.0", label: "Documentation & System Compliance", weight: 1,
         subs: [
-          { id: "2.1.1", dbKey: "g_2_1_1", label: "Customer order documentation accuracy — 100% complete records in system", weight: 0.2, kpiBasisKey: "attendanceKpiScore" },
-          { id: "2.1.2", dbKey: "g_2_1_2", label: "Customer verification documentation — 100% documented verification calls", weight: 0.2, kpiBasisKey: "attendanceKpiScore" },
-          { id: "2.1.3", dbKey: "g_2_1_3", label: "Policy and process compliance — 100% adherence to order processing guidelines", weight: 0.2, kpiBasisKey: "attendanceKpiScore" },
-          { id: "2.1.4", dbKey: "g_2_1_4", label: "Data confidentiality and accuracy — 0 incidents of data breach or incorrect customer information", weight: 0.2, kpiBasisKey: "attendanceKpiScore" },
+          { id: "2.1.1", dbKey: "g_2_1_1", label: "Customer order documentation accuracy — 100% complete records in system", weight: 0.25, kpiBasisKey: "attendanceKpiScore" },
+          { id: "2.1.2", dbKey: "g_2_1_2", label: "Customer verification documentation — 100% documented verification calls", weight: 0.25, kpiBasisKey: "attendanceKpiScore" },
+          { id: "2.1.3", dbKey: "g_2_1_3", label: "Policy and process compliance — 100% adherence to order processing guidelines", weight: 0.25, kpiBasisKey: "attendanceKpiScore" },
+          { id: "2.1.4", dbKey: "g_2_1_4", label: "Data confidentiality and accuracy — 0 incidents of data breach or incorrect customer information", weight: 0.25, kpiBasisKey: "attendanceKpiScore" },
         ],
       },
       {
         id: "3.1.0", label: "Order Processing & Workflow Integrity", weight: 1,
         subs: [
-          { id: "3.1.1", dbKey: "g_3_1_1", label: "Order processing accuracy — ≥99% correct order handling", weight: 0.2, kpiBasisKey: "rtsKpiScore" },
-          { id: "3.1.2", dbKey: "g_3_1_2", label: "Processing timeliness — Orders processed within required timeline", weight: 0.2, kpiBasisKey: "rtsKpiScore" },
-          { id: "3.1.3", dbKey: "g_3_1_3", label: "RTS prevention compliance — All high-risk orders verified before processing", weight: 0.2, kpiBasisKey: "rtsKpiScore" },
-          { id: "3.1.4", dbKey: "g_3_1_4", label: "Escalation compliance — 100% escalation of high-risk or uncertain cases to Team Leader", weight: 0.2, kpiBasisKey: "rtsKpiScore" },
+          { id: "3.1.1", dbKey: "g_3_1_1", label: "Order processing accuracy — ≥99% correct order handling", weight: 0.25, kpiBasisKey: "rtsKpiScore" },
+          { id: "3.1.2", dbKey: "g_3_1_2", label: "Processing timeliness — Orders processed within required timeline", weight: 0.25, kpiBasisKey: "rtsKpiScore" },
+          { id: "3.1.3", dbKey: "g_3_1_3", label: "RTS prevention compliance — All high-risk orders verified before processing", weight: 0.25, kpiBasisKey: "rtsKpiScore" },
+          { id: "3.1.4", dbKey: "g_3_1_4", label: "Escalation compliance — 100% escalation of high-risk or uncertain cases to Team Leader", weight: 0.25, kpiBasisKey: "rtsKpiScore" },
         ],
       },
     ],
@@ -145,10 +150,10 @@ const KPI_SECTIONS = [
       {
         id: "6.1.0", label: "Sales & Profit Contribution", weight: 1,
         subs: [
-          { id: "6.1.1", dbKey: "g_6_1_1", label: "Sales Encoding Accuracy — 100% accurate encoding", weight: 0.5 },
-          { id: "6.1.2", dbKey: "g_6_1_2", label: "Upselling Conversion Rate — Meet upselling target", weight: 0.5, kpiBasisKey: "upsellKpiScore" },
-          { id: "6.1.3", dbKey: "g_6_1_3", label: "ROAS Performance — Maintain required ROAS level", weight: 0.5, kpiBasisKey: "conversionKpiScore" },
-          { id: "6.1.4", dbKey: "g_6_1_4", label: "RTS Rate Compliance — Maintain RTS ≤ 15%", weight: 0.5, kpiBasisKey: "rtsKpiScore" },
+          { id: "6.1.1", dbKey: "g_6_1_1", label: "Sales Encoding Accuracy — 100% accurate encoding", weight: 0.25 },
+          { id: "6.1.2", dbKey: "g_6_1_2", label: "Upselling Conversion Rate — Meet upselling target", weight: 0.25, kpiBasisKey: "upsellKpiScore" },
+          { id: "6.1.3", dbKey: "g_6_1_3", label: "ROAS Performance — Maintain required ROAS level", weight: 0.25, kpiBasisKey: "conversionKpiScore" },
+          { id: "6.1.4", dbKey: "g_6_1_4", label: "RTS Rate Compliance — Maintain RTS ≤ 18%", weight: 0.25, kpiBasisKey: "rtsKpiScore" },
         ],
       },
     ],
