@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo } from "react";
 import { supabase } from "./supabaseClient";
 import { Scorecard, ScaledCanvas, recordToStats, saveElementAsImage, safeName, getStatus } from "./Scorecard";
+import { useCsrRoster } from "./csrRoster";
 
 const DEFAULT_CSR_NAMES = [
   "ALPHE BALAKID","CEDRIC JOSH DENIEGA","CHYNNA TORNO","ERVIN ESCARDA",
@@ -40,6 +41,13 @@ export default function WeeklyDashboard() {
   const [loading,   setLoading]   = useState(false);
   const [error,     setError]     = useState(null);
   const [saving,    setSaving]    = useState(false);
+
+  // Inactive CSRs stay viewable here (their history is kept), grouped at the bottom.
+  const { allNames: rosterNames, isInactive } = useCsrRoster();
+  const pickerNames = useMemo(
+    () => Array.from(new Set([...csrNames, ...rosterNames])).sort((a, b) => a.localeCompare(b)),
+    [csrNames, rosterNames]
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -154,7 +162,12 @@ export default function WeeklyDashboard() {
 
         <select value={selectedCSR} onChange={e => setSelectedCSR(e.target.value)} style={{ ...iStyle, minWidth:220 }}>
           <option value="">Select CSR…</option>
-          {csrNames.map(n => <option key={n} value={n}>{n}</option>)}
+          {pickerNames.filter(n => !isInactive(n)).map(n => <option key={n} value={n}>{n}</option>)}
+          {pickerNames.some(isInactive) && (
+            <optgroup label="Inactive (history only)">
+              {pickerNames.filter(isInactive).map(n => <option key={n} value={n}>{n}</option>)}
+            </optgroup>
+          )}
         </select>
         <select value={selectedMonth} onChange={e => setSelectedMonth(e.target.value)} style={{ ...iStyle, minWidth:140 }}>
           <option value="">Select month…</option>
@@ -167,6 +180,7 @@ export default function WeeklyDashboard() {
 
         {record && !loading && (
           <div style={{ marginLeft:"auto", display:"flex", alignItems:"center", gap:10 }}>
+            {isInactive(selectedCSR) && <span style={{ padding:"4px 12px", borderRadius:999, fontSize:11, fontWeight:700, background:"#EEF1F6", border:"1.5px solid #E2E8F3", color:"#6D7892" }}>Inactive CSR</span>}
             <span style={{ padding:"4px 12px", borderRadius:999, fontSize:11, fontWeight:700, background:status.bg, border:`1.5px solid ${status.border}`, color:status.color }}>
               {status.label}
             </span>
