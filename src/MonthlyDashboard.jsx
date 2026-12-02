@@ -723,6 +723,15 @@ const SC = {
   warn:"#e07b00", warnBg:"#fdebd3",
   bar:"#1d4ed8", track:"#e5e9f0",
 };
+// Basis panel colours: value turns red when it misses its target, green otherwise.
+const BASIS_TARGETS = {
+  rtsMaxPct: 18,   // RTS %: under 18% green, 18% or more red
+  dsrMinPct: 82,   // Delivery Success: 82% or more green, under 82% red
+  rmoMinPct: 85,   // RMO Rate: 85% or more green, under 85% red
+  escMin:    21,   // ESC Points: 21 or more green, under 21 red
+  roasMin:   6.0,  // Conversion (ROAS): 6.0 or more green, under 6.0 red
+  upsMinPct: 30,   // Upsell Rate: 30% or more green, under 30% red
+};
 const scLabel = { fontSize:23, fontWeight:800, color:SC.navy, textTransform:"uppercase", letterSpacing:"0.01em", lineHeight:1.15 };
 const ellipsis = { whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" };
 
@@ -852,13 +861,18 @@ export function MonthlyScorecard({ csr, month, year, s, isMonthlySource }) {
   const biTxt  = bigPct(scalePct(s.biScore), 50);
 
   const basisWord = isMonthlySource ? "Total" : "Avg";
+  const rtsP = isNum(s.rtsRaw) ? s.rtsRaw * 100 : null;
+  const dsrP = isNum(s.dsrRaw) ? s.dsrRaw * 100 : null;
+  const rmoP = ratePct(s.rmoRaw);
+  const upsP = ratePct(s.upsRaw);
+  const B = BASIS_TARGETS;
   const basis = [
-    { icon:"🚚", label:"RTS %",             val: isNum(s.rtsRaw) ? fmtPct(s.rtsRaw * 100) : "—", warn: isNum(s.rtsRaw) && s.rtsRaw > 0.15 },
-    { icon:"✅", label:"Delivery Success",  val: isNum(s.dsrRaw) ? fmtPct(s.dsrRaw * 100) : "—" },
-    { icon:"📞", label:"Weekly RMO Rate",   val: isNum(s.rmoRaw) ? fmtPct(ratePct(s.rmoRaw)) : "—", warn: isNum(s.rmoRaw) && ratePct(s.rmoRaw) < 55 },
-    { icon:"⭐", label:"ESC Points",        val: isNum(s.escPoints) ? s.escPoints.toFixed(1) : "—", warn: isNum(s.escPoints) && s.escPoints < 9 },
-    { icon:"📈", label:"Conversion (ROAS)", val: isNum(s.convRoas) ? s.convRoas.toFixed(2) : "—" },
-    { icon:"🏷️", label:"Upsell Rate",       val: isNum(s.upsRaw) ? fmtPct(ratePct(s.upsRaw)) : "—" },
+    { icon:"🚚", label:"RTS %",             val: fmtPct(rtsP),  warn: isNum(rtsP) && rtsP >= B.rtsMaxPct },
+    { icon:"✅", label:"Delivery Success",  val: fmtPct(dsrP),  warn: isNum(dsrP) && dsrP < B.dsrMinPct },
+    { icon:"📞", label:"Weekly RMO Rate",   val: fmtPct(rmoP),  warn: isNum(rmoP) && rmoP < B.rmoMinPct },
+    { icon:"⭐", label:"ESC Points",        val: isNum(s.escPoints) ? s.escPoints.toFixed(1) : "—", warn: isNum(s.escPoints) && s.escPoints < B.escMin },
+    { icon:"📈", label:"Conversion (ROAS)", val: isNum(s.convRoas) ? s.convRoas.toFixed(2) : "—",   warn: isNum(s.convRoas) && s.convRoas < B.roasMin },
+    { icon:"🏷️", label:"Upsell Rate",       val: fmtPct(upsP),  warn: isNum(upsP) && upsP < B.upsMinPct },
     { icon:"📦", label:`${basisWord} Delivered`, val: fmtPeso(s.delivered), money:true },
     { icon:"↩️", label:`${basisWord} Returned`,  val: fmtPeso(s.returned),  money:true },
   ];
