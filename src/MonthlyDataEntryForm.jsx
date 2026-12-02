@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { supabase } from "./supabaseClient";
+import { useCsrRoster } from "./csrRoster";
 
 function calcRtsPct(delivered, forReturn, returned) {
   const d = parseFloat(delivered) || 0, f = parseFloat(forReturn) || 0, r = parseFloat(returned) || 0;
@@ -173,7 +174,7 @@ const SCALE_LABELS = { 0: "0%", 1: "60% Below", 2: "70%", 3: "80%", 4: "90%", 5:
 const MONTHS = ["January","February","March","April","May","June","July","August","September","October","November","December"];
 const QUARTERS = { Q1:["January","February","March"], Q2:["April","May","June"], Q3:["July","August","September"], Q4:["October","November","December"] };
 const TEAMS = ["Team Keljash","Team Tristan","Team Knathan","Team Lowii","Team Krizia","Team Bryan","Team Wendell","Team Pikutin","Team Mark"];
-const CSR_NAMES = ["ALPHE BALAKID","CEDRIC JOSH DENIEGA","CHYNNA TORNO","ERVIN ESCARDA","FRANZGIAN CASTOR","JERALD BYRON CEPE","KATE VALEIZZE HOPE PEDARSE","KENNETH ELBANBUENA","LANCE BORLADO","PRINCESS ALEYAH BORLADO","RACHEL HATE","RAINE CHAVEZ","RAZEL HILA","RHEA MAE TUGADO","ROXANNE SOLIS","VENICE CUATON","YANO HITOSIS","ANGELO PROVIDO"];
+// CSR names now come from the csr_roster table (see useCsrRoster below).
 const sectionColors = { "BUSINESS PROCESS": "#6366f1", CUSTOMER: "#0ea5e9", "PEOPLE DEVELOPMENT": "#10b981", FINANCIALS: "#f59e0b" };
 
 // ─── LIGHT THEME TOKENS ───────────────────────────────────────────────────────
@@ -437,6 +438,10 @@ export default function MonthlyDataEntryForm({ user, editEntry = null, onSaved, 
   const [draftsLoading, setDraftsLoading] = useState(false);
   const [draftsCollapsed, setDraftsCollapsed] = useState(false);
 
+  // Live roster from Supabase; inactive CSRs are hidden from the dropdown but
+  // their past entries can still be opened.
+  const { roster, allNames, loading: rosterLoading } = useCsrRoster();
+
   const resolvedName = employeeName === "__custom__" ? customName : employeeName;
 
   // ── EDIT / TL OVERRIDE MODE ──
@@ -444,12 +449,12 @@ export default function MonthlyDataEntryForm({ user, editEntry = null, onSaved, 
   const isReadOnly = entryStatus === "submitted" && !unlockedForEdit;
 
   useEffect(() => {
-    if (!editEntry) return;
-    const inList = CSR_NAMES.includes(editEntry.csr_name);
+    if (!editEntry || rosterLoading) return;
+    const inList = allNames.includes(editEntry.csr_name);
     if (inList) { setEmployeeName(editEntry.csr_name); setCustomName(""); }
     else { setEmployeeName("__custom__"); setCustomName(editEntry.csr_name); }
     setSelectedMonth(editEntry.month);
-  }, [editEntry]);
+  }, [editEntry, rosterLoading]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     (async () => {
@@ -466,7 +471,7 @@ export default function MonthlyDataEntryForm({ user, editEntry = null, onSaved, 
   };
 
   const handleContinueDraft = (draft) => {
-    const nameInList = CSR_NAMES.includes(draft.csr_name);
+    const nameInList = allNames.includes(draft.csr_name);
     if (nameInList) { setEmployeeName(draft.csr_name); setCustomName(""); }
     else { setEmployeeName("__custom__"); setCustomName(draft.csr_name); }
     setSelectedMonth(draft.month);
@@ -702,7 +707,7 @@ export default function MonthlyDataEntryForm({ user, editEntry = null, onSaved, 
               <label style={lBase}>Employee Name *</label>
               <select value={employeeName} onChange={e => { setEmployeeName(e.target.value); setCustomName(""); }} disabled={isReadOnly || unlockedForEdit} style={(isReadOnly || unlockedForEdit) ? iDis : iBase}>
                 <option value="">Select CSR...</option>
-                {CSR_NAMES.map(n => <option key={n} value={n}>{n}</option>)}
+                {roster.filter(r => r.active || r.csr_name === employeeName).map(r => <option key={r.csr_name} value={r.csr_name}>{r.csr_name}{r.active ? "" : " (inactive)"}</option>)}
                 <option value="__custom__">Other (type below)</option>
               </select>
               {employeeName === "__custom__" && <input value={customName} onChange={e => setCustomName(e.target.value)} placeholder="Enter full name" disabled={isReadOnly || unlockedForEdit} style={{ ...((isReadOnly || unlockedForEdit) ? iDis : iBase), marginTop: 6 }} />}
