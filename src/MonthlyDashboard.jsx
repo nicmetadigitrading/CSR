@@ -5,7 +5,7 @@ import MonthlyDataEntryForm from "./MonthlyDataEntryForm";
 import DataEntryForm from "./DataEntryForm";
 import {
   scalePct, kpiPct, gradePct, fmt, fmtPct, isNum, ratePct, fmtPeso,
-  PASSING_PCT, KRA_WEIGHT, BI_WEIGHT, overallPct, isPassing, getStatus,
+  PASSING_PCT, NEAR_PASS_PCT, KRA_WEIGHT, BI_WEIGHT, overallPct, isPassing, overallBand, getStatus,
   saveElementAsImage, safeName, Scorecard, ScaledCanvas, CANVAS_W,
 } from "./Scorecard";
 import { useCsrRoster } from "./csrRoster";
@@ -468,7 +468,7 @@ function BehavioralCard({ s }) {
           { label:"Extreme Self-Care",           val:s.bi5, icon:"💚" },
         ].map(({ label, val, icon }) => {
           const pct = gradePct(val);
-          const color = pct === null ? "#cbd5e1" : pct >= 80 ? "#16a34a" : pct >= 60 ? "#d97706" : "#dc2626";
+          const color = pct === null ? "#cbd5e1" : pct >= 90 ? "#16a34a" : pct >= 80 ? "#d97706" : "#dc2626";
           return (
             <div key={label} style={{ background:"#f8fafc", border:"1px solid #e2e8f0", borderRadius:12, padding:"14px 12px", textAlign:"center" }}>
               <div style={{ fontSize:22, marginBottom:6 }}>{icon}</div>
@@ -480,7 +480,7 @@ function BehavioralCard({ s }) {
       </div>
       <div style={{ padding:"10px 16px", background:"#f8fafc", borderRadius:8, border:"1px solid #e2e8f0", display:"flex", justifyContent:"space-between", alignItems:"center" }}>
         <span style={{ fontSize:12, color:"#64748b", fontWeight:600 }}>Overall Behavioral Score</span>
-        <span style={{ fontSize:20, fontWeight:900, color: overall >= 80 ? "#16a34a" : overall >= 60 ? "#d97706" : "#dc2626" }}>
+        <span style={{ fontSize:20, fontWeight:900, color: overall >= 90 ? "#16a34a" : overall >= 80 ? "#d97706" : "#dc2626" }}>
           {fmtPct(overall)}
         </span>
       </div>
@@ -556,9 +556,14 @@ function OverallPassCard({ s, title, months, byMonth }) {
   const pct = overallPct(s);
   const pass = isPassing(pct);
   const has = pct !== null;
-  const color = !has ? "#64748b" : pass ? "#15803d" : "#b91c1c";
-  const bg = !has ? "#f8fafc" : pass ? "#f0fdf4" : "#fef2f2";
-  const bd = !has ? "#e2e8f0" : pass ? "#bbf7d0" : "#fecaca";
+  // ≥ 90% green · 85–89.99% orange · < 85% red
+  const BAND = {
+    none: { color:"#64748b", bg:"#f8fafc", bd:"#e2e8f0" },
+    pass: { color:"#15803d", bg:"#f0fdf4", bd:"#bbf7d0" },
+    near: { color:"#c2410c", bg:"#fff7ed", bd:"#fed7aa" },
+    fail: { color:"#b91c1c", bg:"#fef2f2", bd:"#fecaca" },
+  };
+  const { color, bg, bd } = BAND[overallBand(pct)];
   const gap = has ? pct - PASSING_PCT : null;
   const k = scalePct(s.kraTotal), b = scalePct(s.biScore);
 
@@ -596,18 +601,21 @@ function OverallPassCard({ s, title, months, byMonth }) {
       <div style={{ display:"flex", gap:8, flexWrap:"wrap", paddingTop:8, borderTop:"1px solid #e2e8f0", fontSize:11, color:"#475569" }}>
         <span><strong style={{ color:"#15803d" }}>Passing:</strong> 4.0/5 (90%) or higher</span>
         <span style={{ color:"#cbd5e1" }}>•</span>
-        <span><strong style={{ color:"#b91c1c" }}>Below passing:</strong> under 4.0/5 (under 90%)</span>
+        <span><strong style={{ color:"#c2410c" }}>Near:</strong> {NEAR_PASS_PCT}% – 89.99%</span>
+        <span style={{ color:"#cbd5e1" }}>•</span>
+        <span><strong style={{ color:"#b91c1c" }}>Below:</strong> under {NEAR_PASS_PCT}%</span>
       </div>
       {months && byMonth && (
         <div style={{ display:"flex", gap:8, marginTop:14, flexWrap:"wrap" }}>
           {months.map(m => {
             const p = overallPct(byMonth[m]);
             const ok = isPassing(p);
+            const mb = BAND[overallBand(p)];
             return (
-              <div key={m} style={{ flex:1, minWidth:90, textAlign:"center", padding:"8px 10px", borderRadius:8, background:"#fff", border:`1px solid ${p === null ? "#e2e8f0" : ok ? "#bbf7d0" : "#fecaca"}` }}>
+              <div key={m} style={{ flex:1, minWidth:90, textAlign:"center", padding:"8px 10px", borderRadius:8, background:"#fff", border:`1px solid ${mb.bd}` }}>
                 <div style={{ fontSize:10, fontWeight:700, color:"#64748b", textTransform:"uppercase" }}>{m.slice(0,3)}</div>
-                <div style={{ fontSize:15, fontWeight:800, color:p === null ? "#cbd5e1" : ok ? "#15803d" : "#b91c1c" }}>{p === null ? "—" : p.toFixed(2)+"%"}</div>
-                <div style={{ fontSize:9, fontWeight:700, color:p === null ? "#94a3b8" : ok ? "#15803d" : "#b91c1c" }}>{p === null ? "No data" : ok ? "Meets mark" : "Below mark"}</div>
+                <div style={{ fontSize:15, fontWeight:800, color:p === null ? "#cbd5e1" : mb.color }}>{p === null ? "—" : p.toFixed(2)+"%"}</div>
+                <div style={{ fontSize:9, fontWeight:700, color:p === null ? "#94a3b8" : mb.color }}>{p === null ? "No data" : ok ? "Meets mark" : "Below mark"}</div>
               </div>
             );
           })}
@@ -698,7 +706,7 @@ function QuarterlyScorecard({ csr, label, shortLabel, isQuarter, q, onOpenMonth 
             { name:"Average Behavioral Score", val:q.biScore,  key:"biScore",  color:"#8b5cf6" },
           ].map(({ name, val, key, color }) => {
             const pct = scalePct(val);
-            const pctColor = pct === null ? "#cbd5e1" : pct >= 80 ? "#16a34a" : pct >= 60 ? "#d97706" : "#dc2626";
+            const pctColor = pct === null ? "#cbd5e1" : pct >= 90 ? "#16a34a" : pct >= 80 ? "#d97706" : "#dc2626";
             const used = months.filter(m => q.byMonth[m] && isNum(q.byMonth[m][key]));
             return (
               <div key={key} style={{ background:"#f8fafc", border:`1.5px solid ${color}40`, borderRadius:12, padding:"14px 16px" }}>
@@ -767,7 +775,7 @@ function QuarterlyScorecard({ csr, label, shortLabel, isQuarter, q, onOpenMonth 
                 if (!isNum(v)) return "#cbd5e1";
                 if (row.score) return getStatus(v).color;
                 if (row.money) return "#334155";
-                if (row.pass) return isPassing(v) ? "#16a34a" : "#dc2626";
+                if (row.pass) return { pass:"#16a34a", near:"#c2410c", fail:"#dc2626" }[overallBand(v)] || "#cbd5e1";
                 return v >= 80 ? "#16a34a" : v >= 64 ? "#d97706" : "#dc2626";
               };
               const rowBg = row.highlight ? { background:"#eef2ff" } : {};
