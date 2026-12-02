@@ -56,8 +56,8 @@ const PHP_FMT = new Intl.NumberFormat("en-PH", { style:"currency", currency:"PHP
 const fmtPeso = (v) => isNum(v) ? PHP_FMT.format(v) : "—";
 
 // ── Overall % (KRA + Behavioral, out of 100%) ──
-// Adjust the weights here if KRA and Behavioral shouldn't count equally (e.g. 0.7 / 0.3).
-const PASSING_PCT = 80;
+// Passing standard: 4.0/5, equivalent to 90% overall.
+const PASSING_PCT = 90;
 const KRA_WEIGHT  = 0.5;
 const BI_WEIGHT   = 0.5;
 function overallPct(s) {
@@ -391,13 +391,13 @@ async function saveElementAsImage(el, filename) {
 
 // ─── SHARED STYLES ────────────────────────────────────────────────────────────
 const card = (extra={}) => ({
-  background:"#fff", border:"1px solid #e2e8f0", borderRadius:14,
-  padding:20, boxShadow:"0 1px 4px rgba(0,0,0,0.05)", ...extra,
+  background:"#fff", border:"1px solid #e2e8f0", borderRadius:12,
+  padding:18, boxShadow:"none", ...extra,
 });
 
 const sectionLabel = (color) => ({
-  fontSize:11, fontWeight:800, color, letterSpacing:"0.12em",
-  textTransform:"uppercase", marginBottom:14, display:"flex", alignItems:"center", gap:6,
+  fontSize:11, fontWeight:800, color, letterSpacing:"0.08em",
+  textTransform:"uppercase", marginBottom:12, display:"flex", alignItems:"center", gap:6,
 });
 
 const PRINT_CSS = `
@@ -413,32 +413,15 @@ const PRINT_CSS = `
 // ─── SUB COMPONENTS ───────────────────────────────────────────────────────────
 function ScoreRing({ score }) {
   const status = getStatus(score);
-  const pct = score !== null ? Math.min((score/5)*100, 100) : 0;
-  const r = 58, circ = 2 * Math.PI * r;
-  const dash = (pct/100) * circ;
-  const stars = getStars(score);
   return (
-    <div style={{ display:"flex", flexDirection:"column", alignItems:"center", gap:12 }}>
-      <div style={{ position:"relative", width:140, height:140 }}>
-        <svg width="140" height="140" viewBox="0 0 140 140" style={{ transform:"rotate(-90deg)" }}>
-          <circle cx="70" cy="70" r={r} fill="none" stroke="#e2e8f0" strokeWidth="12" />
-          <circle cx="70" cy="70" r={r} fill="none" stroke={status.color} strokeWidth="12"
-            strokeDasharray={`${dash} ${circ}`} strokeLinecap="round" />
-        </svg>
-        <div style={{ position:"absolute", inset:0, display:"flex", flexDirection:"column", alignItems:"center", justifyContent:"center" }}>
-          <span style={{ fontSize:30, fontWeight:900, color:status.color, lineHeight:1 }}>{score !== null ? score.toFixed(2) : "—"}</span>
-          <span style={{ fontSize:11, color:"#94a3b8", fontWeight:500 }}>/ 5.00</span>
-        </div>
+    <div style={{ display:"flex", flexDirection:"column", alignItems:"flex-start", gap:6, minWidth:150 }}>
+      <div style={{ display:"flex", alignItems:"baseline", gap:6 }}>
+        <span style={{ fontSize:34, fontWeight:900, color:"#1e293b", lineHeight:1 }}>{score !== null ? score.toFixed(2) : "—"}</span>
+        <span style={{ fontSize:13, color:"#64748b" }}>/ 5.00</span>
       </div>
-      <div style={{ textAlign:"center" }}>
-        <div style={{ fontSize:22, letterSpacing:2 }}>
-          <span style={{ color:status.color }}>{"★".repeat(stars.full)}</span>
-          <span style={{ color:"#e2e8f0" }}>{"☆".repeat(stars.empty)}</span>
-        </div>
-        <div style={{ marginTop:6, padding:"4px 16px", borderRadius:999, background:status.bg, border:`1px solid ${status.border}`, fontSize:12, fontWeight:700, color:status.color }}>
-          {status.label}
-        </div>
-      </div>
+      <span style={{ padding:"4px 10px", borderRadius:999, background:status.bg, border:`1px solid ${status.border}`, fontSize:11, fontWeight:700, color:status.color }}>
+        {score === null ? "No data" : score >= 4.0 ? "Meets passing standard" : "Below passing standard"}
+      </span>
     </div>
   );
 }
@@ -544,7 +527,7 @@ function BasisCard({ title, items }) {
       {items.map(({ icon, label, val, warn }) => (
         <div key={label} style={{ display:"flex", alignItems:"center", justifyContent:"space-between", padding:"8px 0", borderBottom:"1px solid #f1f5f9" }}>
           <span style={{ fontSize:12, color:"#64748b", display:"flex", alignItems:"center", gap:8 }}><span>{icon}</span>{label}</span>
-          <span style={{ fontSize:13, fontWeight:800, color: warn ? "#dc2626" : "#16a34a" }}>{val}</span>
+          <span style={{ fontSize:13, fontWeight:800, color:"#1e293b" }}>{val}</span>
         </div>
       ))}
     </div>
@@ -554,31 +537,25 @@ function BasisCard({ title, items }) {
 function KraBreakdownCard({ s }) {
   return (
     <div style={card()}>
-      <div style={sectionLabel("#64748b")}>KRA Breakdown</div>
-      {[
-        { label:"Business Process",   val:s.kraBP,   icon:"⚙️", color:"#6366f1" },
-        { label:"Customer",           val:s.kraCust, icon:"👥", color:"#0ea5e9" },
-        { label:"People Development", val:s.kraPlp,  icon:"👤", color:"#10b981" },
-        { label:"Financial",          val:s.kraFin,  icon:"💰", color:"#f59e0b" },
-      ].map(({ label, val, icon, color }) => {
+      <div style={sectionLabel("#64748b")}>Category Scores</div>
+      {[{ label:"Business Process", val:s.kraBP }, { label:"Customer", val:s.kraCust }, { label:"People Development", val:s.kraPlp }, { label:"Financial", val:s.kraFin }].map(({ label, val }) => {
         const pct = scalePct(val);
         return (
-          <div key={label} style={{ marginBottom:14 }}>
+          <div key={label} style={{ marginBottom:12 }}>
             <div style={{ display:"flex", justifyContent:"space-between", marginBottom:5 }}>
-              <span style={{ fontSize:12, color:"#475569", display:"flex", alignItems:"center", gap:6 }}><span>{icon}</span>{label}</span>
-              <span style={{ fontSize:13, fontWeight:800, color: pct !== null ? (pct >= 80 ? "#16a34a" : pct >= 60 ? "#d97706" : "#dc2626") : "#cbd5e1" }}>
-                {pct !== null ? pct.toFixed(2)+"%" : "—"}
-              </span>
+              <span style={{ fontSize:12, color:"#475569" }}>{label}</span>
+              <span style={{ fontSize:12, fontWeight:800, color:"#1e293b" }}>{pct !== null ? pct.toFixed(2)+"%" : "—"}</span>
             </div>
-            <div style={{ height:8, background:"#f1f5f9", borderRadius:999, overflow:"hidden" }}>
-              <div style={{ height:"100%", width: pct !== null ? `${Math.min(pct,100)}%` : "0%", background:color, borderRadius:999, transition:"width 0.6s ease" }} />
+            <div style={{ height:7, background:"#e2e8f0", borderRadius:999, overflow:"hidden" }}>
+              <div style={{ height:"100%", width:pct !== null ? `${Math.min(pct,100)}%` : "0%", background:"#2563eb", borderRadius:999, transition:"width 0.6s ease" }} />
             </div>
           </div>
         );
       })}
-      <div style={{ marginTop:16, padding:"10px 14px", background:"#f8fafc", borderRadius:8, border:"2px solid #6366f1" }}>
-        <div style={{ fontSize:10, color:"#6366f1", fontWeight:700, letterSpacing:"0.1em", textTransform:"uppercase" }}>Overall KRA Score</div>
-        <div style={{ fontSize:22, fontWeight:900, color:"#16a34a", marginTop:2 }}>{fmtPct(scalePct(s.kraTotal))}</div>
+      <div style={{ marginTop:8, fontSize:10, color:"#64748b", lineHeight:1.5 }}>Category percentages are shown for comparison. The 90% passing standard applies to the overall result.</div>
+      <div style={{ marginTop:12, padding:"10px 12px", background:"#f8fafc", borderRadius:8, border:"1px solid #e2e8f0", display:"flex", justifyContent:"space-between", alignItems:"center" }}>
+        <span style={{ fontSize:11, color:"#475569", fontWeight:700 }}>Overall KRA Score</span>
+        <span style={{ fontSize:18, fontWeight:900, color:"#1e293b" }}>{fmtPct(scalePct(s.kraTotal))}</span>
       </div>
     </div>
   );
@@ -589,7 +566,7 @@ function BehavioralCard({ s }) {
   return (
     <div style={{ ...card(), marginBottom:16 }}>
       <div style={sectionLabel("#8b5cf6")}>Behavioral Indicators</div>
-      <div style={{ display:"grid", gridTemplateColumns:"repeat(4,1fr)", gap:12, marginBottom:14 }}>
+      <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))", gap:10, marginBottom:14 }}>
         {[
           { label:"Attendance & Reliability",    val:s.bi1, icon:"🗓️" },
           { label:"Accountability & Compliance", val:s.bi2, icon:"📋" },
@@ -622,8 +599,8 @@ function InsightCard({ s, insight }) {
   return (
     <div style={card()}>
       <div style={{ display:"flex", alignItems:"center", gap:10, marginBottom:14 }}>
-        <div style={{ width:36, height:36, borderRadius:999, background:status.bg, border:`1px solid ${status.border}`, display:"flex", alignItems:"center", justifyContent:"center", fontSize:18 }}>🏆</div>
-        <div style={{ fontSize:14, fontWeight:800, color:status.color }}>{status.label}!</div>
+        <div style={{ width:36, height:36, borderRadius:999, background:status.bg, border:`1px solid ${status.border}`, display:"flex", alignItems:"center", justifyContent:"center", fontSize:18 }}>•</div>
+        <div style={{ fontSize:14, fontWeight:800, color:status.color }}>{!isNum(s.finalScore) ? "No monthly score" : s.finalScore >= 4.0 ? "Meets passing standard" : "Below passing standard"}</div>
       </div>
       <p style={{ fontSize:12, color:"#64748b", lineHeight:1.7, marginBottom:14 }}>{insight}</p>
       <div style={{ display:"flex", flexDirection:"column", gap:8 }}>
@@ -660,97 +637,96 @@ function GoalCards({ items }) {
 
 function HeaderScoreBlock({ label, s, prefix = "" }) {
   return (
-    <div style={{ display:"flex", gap:20, alignItems:"flex-start", flexWrap:"wrap" }}>
-      <div style={{ textAlign:"center" }}>
-        <div style={{ fontSize:10, color:"#a5b4fc", fontWeight:700, letterSpacing:"0.1em", textTransform:"uppercase", marginBottom:10 }}>{label}</div>
+    <div style={{ display:"flex", alignItems:"center", gap:18, flexWrap:"wrap", marginLeft:"auto" }}>
+      <div>
+        <div style={{ fontSize:10, color:"#64748b", fontWeight:800, letterSpacing:"0.08em", textTransform:"uppercase", marginBottom:8 }}>{label}</div>
         <ScoreRing score={s.finalScore} />
       </div>
-      <div style={{ display:"flex", flexDirection:"column", gap:12, minWidth:160 }}>
-        <div style={{ background:"#ffffff15", border:"1px solid #ffffff25", borderRadius:12, padding:"14px 20px" }}>
-          <div style={{ fontSize:10, color:"#86efac", fontWeight:700, letterSpacing:"0.1em", textTransform:"uppercase", marginBottom:4 }}>{prefix}KRA Score</div>
-          <div style={{ fontSize:24, fontWeight:900, color:"#86efac" }}>{fmtPct(scalePct(s.kraTotal))}</div>
-          <div style={{ fontSize:13, color:"#4ade80", marginTop:2 }}>{prefix}KRA Scale: <strong>{fmt(s.kraTotal)}</strong></div>
-        </div>
-        <div style={{ background:"#ffffff15", border:"1px solid #ffffff25", borderRadius:12, padding:"14px 20px" }}>
-          <div style={{ fontSize:10, color:"#86efac", fontWeight:700, letterSpacing:"0.1em", textTransform:"uppercase", marginBottom:4 }}>{prefix}Behavioral Score</div>
-          <div style={{ fontSize:24, fontWeight:900, color:"#86efac" }}>{fmtPct(scalePct(s.biScore))}</div>
-          <div style={{ fontSize:13, color:"#4ade80", marginTop:2 }}>{prefix}Behavioral Scale: <strong>{fmt(s.biScore)}</strong></div>
-        </div>
+      <div style={{ display:"flex", gap:10, flexWrap:"wrap" }}>
+        {[
+          { label:`${prefix}KRA Score`, value:fmtPct(scalePct(s.kraTotal)) },
+          { label:`${prefix}Behavior Score`, value:fmtPct(scalePct(s.biScore)) },
+        ].map(item => (
+          <div key={item.label} style={{ minWidth:125, padding:"12px 14px", border:"1px solid #e2e8f0", borderRadius:10, background:"#f8fafc" }}>
+            <div style={{ fontSize:10, color:"#64748b", fontWeight:700, marginBottom:5 }}>{item.label}</div>
+            <div style={{ fontSize:20, color:"#1e293b", fontWeight:900 }}>{item.value}</div>
+          </div>
+        ))}
       </div>
     </div>
   );
 }
 
-// Big "Overall %" card: KRA + Behavioral combined out of 100%, pass mark 80%.
+// Big "Overall %" card: KRA + Behavioral combined out of 100%, pass mark 90%.
 function OverallPassCard({ s, title, months, byMonth }) {
   const pct = overallPct(s);
   const pass = isPassing(pct);
   const has = pct !== null;
-  const color = !has ? "#94a3b8" : pass ? "#16a34a" : "#dc2626";
-  const bg    = !has ? "#f8fafc" : pass ? "#f0fdf4" : "#fef2f2";
-  const bd    = !has ? "#e2e8f0" : pass ? "#bbf7d0" : "#fecaca";
-  const gap   = has ? pct - PASSING_PCT : null;
+  const color = !has ? "#64748b" : pass ? "#15803d" : "#b91c1c";
+  const bg = !has ? "#f8fafc" : pass ? "#f0fdf4" : "#fef2f2";
+  const bd = !has ? "#e2e8f0" : pass ? "#bbf7d0" : "#fecaca";
+  const gap = has ? pct - PASSING_PCT : null;
   const k = scalePct(s.kraTotal), b = scalePct(s.biScore);
 
   return (
-    <div style={{ ...card(), marginBottom:16, border:`2px solid ${bd}`, background:bg }}>
-      <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start", gap:16, flexWrap:"wrap" }}>
-        <div style={{ minWidth:220 }}>
-          <div style={sectionLabel("#334155")}>🎯 {title}</div>
+    <section style={{ ...card(), marginBottom:16, borderColor:bd, background:bg }}>
+      <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", gap:16, flexWrap:"wrap" }}>
+        <div>
+          <div style={sectionLabel("#334155")}>{title}</div>
           <div style={{ display:"flex", alignItems:"baseline", gap:8 }}>
-            <span style={{ fontSize:44, fontWeight:900, color, lineHeight:1 }}>{has ? pct.toFixed(2) : "—"}</span>
-            <span style={{ fontSize:18, fontWeight:800, color:"#94a3b8" }}>/ 100%</span>
+            <span style={{ fontSize:40, fontWeight:900, color, lineHeight:1 }}>{has ? pct.toFixed(2) : "—"}</span>
+            <span style={{ fontSize:16, fontWeight:700, color:"#64748b" }}>/ 100%</span>
           </div>
           <div style={{ fontSize:12, color:"#64748b", marginTop:8 }}>
             KRA <strong style={{ color:"#1e293b" }}>{fmtPct(k)}</strong> × {KRA_WEIGHT*100}%
-            {"  +  "}Behavioral <strong style={{ color:"#1e293b" }}>{fmtPct(b)}</strong> × {BI_WEIGHT*100}%
+            {"  +  "}Behavior <strong style={{ color:"#1e293b" }}>{fmtPct(b)}</strong> × {BI_WEIGHT*100}%
           </div>
         </div>
         <div style={{ textAlign:"right" }}>
-          <div style={{ display:"inline-block", padding:"8px 18px", borderRadius:999, background:"#fff", border:`2px solid ${color}`, color, fontSize:15, fontWeight:900, letterSpacing:"0.05em" }}>
-            {!has ? "NO DATA" : pass ? "✅ PASSED" : "❌ BELOW PASSING"}
+          <div style={{ display:"inline-block", padding:"7px 14px", borderRadius:999, background:"#fff", border:`1px solid ${color}`, color, fontSize:13, fontWeight:800 }}>
+            {!has ? "NO DATA" : pass ? "PASSED" : "BELOW PASSING"}
           </div>
           <div style={{ fontSize:12, color:"#64748b", marginTop:8 }}>
-            Passing mark: <strong>{PASSING_PCT}%</strong>
-            {has && <> · <strong style={{ color }}>{gap >= 0 ? "+" : "−"}{Math.abs(gap).toFixed(2)}%</strong> {gap >= 0 ? "above" : "below"} passing</>}
+            Passing standard: <strong>4.0/5 = 90%</strong>
+            {has && <> · <strong style={{ color }}>{Math.abs(gap).toFixed(2)} percentage points {gap >= 0 ? "above" : "below"}</strong></>}
           </div>
         </div>
       </div>
-
-      {/* Progress bar with 80% marker */}
-      <div style={{ position:"relative", marginTop:16, marginBottom:6 }}>
-        <div style={{ height:14, background:"#e2e8f0", borderRadius:999, overflow:"hidden" }}>
+      <div style={{ position:"relative", marginTop:16, marginBottom:18 }}>
+        <div style={{ height:10, background:"#e2e8f0", borderRadius:999, overflow:"hidden" }}>
           <div style={{ height:"100%", width:`${has ? Math.min(pct,100) : 0}%`, background:color, borderRadius:999, transition:"width 0.6s ease" }} />
         </div>
-        <div style={{ position:"absolute", top:-4, bottom:-4, left:`${PASSING_PCT}%`, width:2, background:"#1e293b" }} />
-        <div style={{ position:"absolute", top:20, left:`${PASSING_PCT}%`, transform:"translateX(-50%)", fontSize:10, fontWeight:800, color:"#1e293b" }}>{PASSING_PCT}%</div>
+        <div style={{ position:"absolute", top:-3, bottom:-3, left:`${PASSING_PCT}%`, width:2, background:"#1e293b" }} />
+        <div style={{ position:"absolute", top:12, left:`${PASSING_PCT}%`, transform:"translateX(-50%)", fontSize:10, fontWeight:800, color:"#334155" }}>90% pass mark</div>
       </div>
-
-      {/* Per-month pass/fail (period view only) */}
+      <div style={{ display:"flex", gap:8, flexWrap:"wrap", paddingTop:8, borderTop:"1px solid #e2e8f0", fontSize:11, color:"#475569" }}>
+        <span><strong style={{ color:"#15803d" }}>Passing:</strong> 4.0/5 (90%) or higher</span>
+        <span style={{ color:"#cbd5e1" }}>•</span>
+        <span><strong style={{ color:"#b91c1c" }}>Below passing:</strong> under 4.0/5 (under 90%)</span>
+      </div>
       {months && byMonth && (
-        <div style={{ display:"flex", gap:8, marginTop:22, flexWrap:"wrap" }}>
+        <div style={{ display:"flex", gap:8, marginTop:14, flexWrap:"wrap" }}>
           {months.map(m => {
             const p = overallPct(byMonth[m]);
             const ok = isPassing(p);
             return (
-              <div key={m} style={{ flex:1, minWidth:90, textAlign:"center", padding:"8px 10px", borderRadius:10, background:"#fff",
-                border:`1.5px solid ${p === null ? "#e2e8f0" : ok ? "#bbf7d0" : "#fecaca"}` }}>
-                <div style={{ fontSize:10, fontWeight:700, color:"#94a3b8", textTransform:"uppercase" }}>{m.slice(0,3)}</div>
-                <div style={{ fontSize:16, fontWeight:900, color: p === null ? "#cbd5e1" : ok ? "#16a34a" : "#dc2626" }}>{p === null ? "—" : p.toFixed(2) + "%"}</div>
-                <div style={{ fontSize:9, fontWeight:700, color: p === null ? "#cbd5e1" : ok ? "#16a34a" : "#dc2626" }}>{p === null ? "No data" : ok ? "PASSED" : "BELOW"}</div>
+              <div key={m} style={{ flex:1, minWidth:90, textAlign:"center", padding:"8px 10px", borderRadius:8, background:"#fff", border:`1px solid ${p === null ? "#e2e8f0" : ok ? "#bbf7d0" : "#fecaca"}` }}>
+                <div style={{ fontSize:10, fontWeight:700, color:"#64748b", textTransform:"uppercase" }}>{m.slice(0,3)}</div>
+                <div style={{ fontSize:15, fontWeight:800, color:p === null ? "#cbd5e1" : ok ? "#15803d" : "#b91c1c" }}>{p === null ? "—" : p.toFixed(2)+"%"}</div>
+                <div style={{ fontSize:9, fontWeight:700, color:p === null ? "#94a3b8" : ok ? "#15803d" : "#b91c1c" }}>{p === null ? "No data" : ok ? "Meets mark" : "Below mark"}</div>
               </div>
             );
           })}
         </div>
       )}
-    </div>
+    </section>
   );
 }
 
 const headerStyle = {
-  background:"linear-gradient(135deg,#1e1b4b 0%,#312e81 50%,#1e3a8a 100%)",
-  borderRadius:16, padding:"28px 32px",
-  marginBottom:20, display:"flex", alignItems:"flex-start", gap:32, flexWrap:"wrap",
+  background:"#fff", border:"1px solid #e2e8f0", borderLeft:"5px solid #2563eb",
+  borderRadius:12, padding:"20px 24px",
+  marginBottom:16, display:"flex", alignItems:"center", gap:24, flexWrap:"wrap",
 };
 
 // ─── QUARTERLY SCORECARD ──────────────────────────────────────────────────────
@@ -785,33 +761,33 @@ function QuarterlyScorecard({ csr, label, shortLabel, isQuarter, q, onOpenMonth 
   const td = { fontSize:12, padding:"8px 10px", textAlign:"right", borderBottom:"1px solid #f1f5f9", fontWeight:700 };
 
   return (
-    <div className="print-area" style={{ maxWidth:1100, margin:"0 auto", padding:"28px 24px" }}>
+    <div className="print-area" style={{ maxWidth:1280, margin:"0 auto", padding:"22px 24px" }}>
       {/* ── HEADER ── */}
       <div style={headerStyle}>
         <div style={{ flex:1, minWidth:200 }}>
-          <div style={{ fontSize:11, color:"#a5b4fc", fontWeight:700, letterSpacing:"0.15em", textTransform:"uppercase", marginBottom:6 }}>
+          <div style={{ fontSize:11, color:"#64748b", fontWeight:700, letterSpacing:"0.15em", textTransform:"uppercase", marginBottom:6 }}>
             {isQuarter ? "Quarterly" : "Period"} Scorecard · {label}
           </div>
-          <div style={{ fontSize:28, fontWeight:900, color:"#fff", lineHeight:1.1, marginBottom:12 }}>{csr}</div>
+          <div style={{ fontSize:28, fontWeight:900, color:"#1e293b", lineHeight:1.1, marginBottom:12 }}>{csr}</div>
 
           <div style={{ display:"flex", gap:8, marginBottom:12, flexWrap:"wrap" }}>
             {months.map(m => <MonthChip key={m} month={m} stats={q.byMonth[m]} onClick={() => onOpenMonth(m)} />)}
           </div>
 
           {trend !== null && (
-            <div style={{ display:"inline-flex", alignItems:"center", gap:8, padding:"6px 14px", borderRadius:10, background:"#ffffff18", border:"1px solid #ffffff30", marginBottom:14 }}>
-              <span style={{ fontSize:13, fontWeight:800, color: trend >= 0 ? "#86efac" : "#fca5a5" }}>
+            <div style={{ display:"inline-flex", alignItems:"center", gap:8, padding:"6px 14px", borderRadius:10, background:"#f8fafc", border:"1px solid #e2e8f0", marginBottom:14 }}>
+              <span style={{ fontSize:13, fontWeight:800, color: trend >= 0 ? "#15803d" : "#b91c1c" }}>
                 {trend >= 0 ? "▲" : "▼"} {Math.abs(trend).toFixed(2)}
               </span>
-              <span style={{ fontSize:12, color:"#c7d2fe" }}>
+              <span style={{ fontSize:12, color:"#475569" }}>
                 {withData[0].slice(0,3)} → {withData[withData.length-1].slice(0,3)}
               </span>
             </div>
           )}
 
-          <div style={{ background:"#ffffff12", border:"1px solid #ffffff20", borderRadius:10, padding:"12px 16px", maxWidth:380 }}>
-            <div style={{ fontSize:10, color:"#a5b4fc", fontWeight:700, letterSpacing:"0.08em", textTransform:"uppercase", marginBottom:6 }}>❝ {isQuarter ? "Quarterly" : "Period"} Insight</div>
-            <p style={{ fontSize:12, color:"#e0e7ff", lineHeight:1.6, margin:0 }}>{insight}</p>
+          <div style={{ background:"#f8fafc", border:"1px solid #e2e8f0", borderRadius:10, padding:"12px 16px", maxWidth:380 }}>
+            <div style={{ fontSize:10, color:"#64748b", fontWeight:700, letterSpacing:"0.08em", textTransform:"uppercase", marginBottom:6 }}>❝ {isQuarter ? "Quarterly" : "Period"} Insight</div>
+            <p style={{ fontSize:12, color:"#475569", lineHeight:1.6, margin:0 }}>{insight}</p>
           </div>
         </div>
         <HeaderScoreBlock label={`${Noun} Avg Score`} s={q} prefix="Avg " />
@@ -856,7 +832,7 @@ function QuarterlyScorecard({ csr, label, shortLabel, isQuarter, q, onOpenMonth 
       </div>
 
       {/* ── MAIN GRID ── */}
-      <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr 1fr", gap:16, marginBottom:16 }}>
+      <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr 1fr", gap:12, marginBottom:12 }}>
         <KpiCard s={q} />
         <BasisCard title={`${Noun} Basis`} items={[
           { icon:"🚚", label:"Avg RTS %",            val: isNum(q.rtsRaw) ? (q.rtsRaw*100).toFixed(2)+"%" : "—", warn: isNum(q.rtsRaw) && q.rtsRaw > 0.15 },
@@ -928,7 +904,7 @@ function QuarterlyScorecard({ csr, label, shortLabel, isQuarter, q, onOpenMonth 
         <InsightCard s={q} insight={insight} />
         <GoalCards items={[
           { icon:"🎯", label:"FOCUS", color:"#6366f1",
-            text: `${q.monthsPresent < total ? "Complete missing months' data entry, then target " : "Target "}the lowest KPI consistently above 80% every month next ${noun}.` },
+            text: `${q.monthsPresent < total ? "Complete missing months' data entry, then focus on " : "Focus on "}the lowest KPI and use its defined target for next ${noun}.` },
           { icon:"🏁", label:"GOAL", color:"#16a34a",
             text: q.finalScore >= 4.5 ? "Maintain Outstanding and mentor teammates." : q.finalScore >= 4.0 ? `Break into the Outstanding tier next ${noun}.` : q.finalScore >= 3.5 ? `Achieve Good Performance tier next ${noun}.` : "Reach the Needs Monitoring tier through coaching." },
           { icon:"🏅", label:"COMMITMENT", color:"#d97706", text:"Discipline today, excellence every day." },
@@ -1202,7 +1178,7 @@ export default function MonthlyDashboard({ user }) {
   const isQuarterly = viewMode === "quarterly";
 
   return (
-    <div style={{ minHeight:"100vh", background:"#f8fafc", fontFamily:"'Inter','DM Sans',system-ui,sans-serif", color:"#1e293b", padding:"0 0 80px" }}>
+    <div style={{ minHeight:"100vh", background:"#f6f7fb", fontFamily:"'Inter','DM Sans',system-ui,sans-serif", color:"#1e293b", padding:"0 0 64px" }}>
       <style>{PRINT_CSS}</style>
 
       {/* ── Top Bar ── */}
@@ -1363,15 +1339,15 @@ export default function MonthlyDashboard({ user }) {
 
           {/* ── SCORECARD ── */}
           {!editMode && monthly && !loading && (
-            <div className="print-area" style={{ maxWidth:1100, margin:"0 auto", padding:"28px 24px" }}>
+            <div className="print-area" style={{ maxWidth:1280, margin:"0 auto", padding:"22px 24px" }}>
 
               {/* ── HEADER ── */}
               <div style={headerStyle}>
                 <div style={{ flex:1, minWidth:200 }}>
-                  <div style={{ fontSize:11, color:"#a5b4fc", fontWeight:700, letterSpacing:"0.15em", textTransform:"uppercase", marginBottom:6 }}>
+                  <div style={{ fontSize:11, color:"#64748b", fontWeight:700, letterSpacing:"0.15em", textTransform:"uppercase", marginBottom:6 }}>
                     Monthly Scorecard · {selectedMonth}
                   </div>
-                  <div style={{ fontSize:28, fontWeight:900, color:"#fff", lineHeight:1.1, marginBottom:12 }}>{selectedCSR}</div>
+                  <div style={{ fontSize:28, fontWeight:900, color:"#1e293b", lineHeight:1.1, marginBottom:12 }}>{selectedCSR}</div>
 
                   {!isMonthlySource && monthly.byWeek && (
                     <div style={{ display:"flex", gap:8, marginBottom:8, flexWrap:"wrap" }}>
@@ -1393,15 +1369,15 @@ export default function MonthlyDashboard({ user }) {
                   )}
 
                   {isMonthlySource && (
-                    <div style={{ display:"inline-flex", alignItems:"center", gap:8, padding:"8px 16px", borderRadius:10, background:"#ffffff18", border:"1px solid #ffffff30", marginBottom:14 }}>
+                    <div style={{ display:"inline-flex", alignItems:"center", gap:8, padding:"8px 16px", borderRadius:10, background:"#f8fafc", border:"1px solid #e2e8f0", marginBottom:14 }}>
                       <span style={{ fontSize:16 }}>📋</span>
-                      <span style={{ fontSize:12, color:"#c7d2fe", fontWeight:600 }}>Full month evaluation · Weeks 1–4 combined</span>
+                      <span style={{ fontSize:12, color:"#475569", fontWeight:600 }}>Full month evaluation · Weeks 1–4 combined</span>
                     </div>
                   )}
 
-                  <div style={{ background:"#ffffff12", border:"1px solid #ffffff20", borderRadius:10, padding:"12px 16px", maxWidth:380 }}>
-                    <div style={{ fontSize:10, color:"#a5b4fc", fontWeight:700, letterSpacing:"0.08em", textTransform:"uppercase", marginBottom:6 }}>❝ Monthly Insight</div>
-                    <p style={{ fontSize:12, color:"#e0e7ff", lineHeight:1.6, margin:0 }}>
+                  <div style={{ background:"#f8fafc", border:"1px solid #e2e8f0", borderRadius:10, padding:"12px 16px", maxWidth:380 }}>
+                    <div style={{ fontSize:10, color:"#64748b", fontWeight:700, letterSpacing:"0.08em", textTransform:"uppercase", marginBottom:6 }}>❝ Monthly Insight</div>
+                    <p style={{ fontSize:12, color:"#475569", lineHeight:1.6, margin:0 }}>
                       {autoMonthlyInsight(monthly.finalScore, monthly.weeksPresent, isMonthlySource)}
                     </p>
                   </div>
@@ -1412,7 +1388,7 @@ export default function MonthlyDashboard({ user }) {
               <OverallPassCard s={monthly} title={`Overall Percentage · ${selectedMonth}`} />
 
               {/* ── MAIN GRID ── */}
-              <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr 1fr", gap:16, marginBottom:16 }}>
+              <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr 1fr", gap:12, marginBottom:12 }}>
                 <KpiCard s={monthly} />
                 <BasisCard title={`Monthly ${isMonthlySource ? "Total" : "Avg"} Basis`} items={[
                   { icon:"🚚", label:"RTS %",             val: isNum(monthly.rtsRaw) ? (monthly.rtsRaw*100).toFixed(2)+"%" : "—", warn: isNum(monthly.rtsRaw) && monthly.rtsRaw > 0.15 },
@@ -1432,7 +1408,7 @@ export default function MonthlyDashboard({ user }) {
               {/* ── WEEK-BY-WEEK TREND — only for weekly source ── */}
               {!isMonthlySource && monthly.byWeek && (
                 <div style={{ ...card(), marginBottom:16 }}>
-                  <div style={sectionLabel("#64748b")}>Week-by-Week Final Score</div>
+                  <div style={sectionLabel("#64748b")}>Weekly Scores · 4.00/5 Meets Passing Standard</div>
                   <div style={{ display:"grid", gridTemplateColumns:"repeat(4,1fr)", gap:12 }}>
                     {WEEKS.map(w => {
                       const rec = monthly.byWeek[w];
@@ -1442,7 +1418,7 @@ export default function MonthlyDashboard({ user }) {
                         <div key={w} style={{ background:"#f8fafc", border:`1.5px solid ${score !== null ? status.border : "#e2e8f0"}`, borderRadius:10, padding:"14px 16px", textAlign:"center" }}>
                           <div style={{ fontSize:10, color:"#94a3b8", fontWeight:700, letterSpacing:"0.1em", textTransform:"uppercase", marginBottom:6 }}>{w}</div>
                           <div style={{ fontSize:26, fontWeight:900, color: score !== null ? status.color : "#cbd5e1" }}>{score !== null ? score.toFixed(2) : "—"}</div>
-                          <div style={{ fontSize:10, color: score !== null ? status.color : "#94a3b8", marginTop:4, fontWeight:600 }}>{score !== null ? status.label : "No data"}</div>
+                          <div style={{ fontSize:10, color: score !== null ? status.color : "#94a3b8", marginTop:4, fontWeight:600 }}>{score === null ? "No data" : score >= 4.0 ? "Meets passing" : "Below passing"}</div>
                           {rec && <div style={{ fontSize:10, color:"#94a3b8", marginTop:4 }}>KRA: {parseFloat(rec.kra_total||0).toFixed(2)} · BI: {parseFloat(rec.bi_score||0).toFixed(2)}</div>}
                         </div>
                       );
