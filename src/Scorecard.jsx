@@ -324,6 +324,19 @@ export function Scorecard({ kind = "monthly", csr, period, s, isMonthlySource = 
     fail: { fg:SC.bad,   bg:SC.badBg },    // under 85%
   }[band];
   const status = getStatus(s.finalScore);
+
+  // Score row: same bands as the overall result, based on the score as displayed.
+  //   ≥ 4.00/5 (≥ 90%) green · 3.50–3.99 (85–89.99%) orange · < 3.50 (< 85%) red
+  const scoreShown = isNum(s.finalScore) ? Number(s.finalScore.toFixed(2)) : null;
+  const scorePct   = scoreShown === null ? null : round2(scoreToPct(scoreShown));
+  const scoreBand  = overallBand(scorePct);
+  const BAND_LOOK = {
+    none: { fg:SC.faint, bg:"#eef1f5",  bd:SC.line },
+    pass: { fg:SC.good,  bg:SC.goodBg,  bd:SC.goodBd },
+    near: { fg:SC.warn,  bg:SC.warnBg,  bd:"#f6c48a" },
+    fail: { fg:SC.bad,   bg:SC.badBg,   bd:"#f3b4a8" },
+  };
+  const scoreLook = BAND_LOOK[scoreBand];
   const { strengths, focus } = scorecardHighlights(s);
 
   // Long names shrink so they always fit on one line.
@@ -412,8 +425,14 @@ export function Scorecard({ kind = "monthly", csr, period, s, isMonthlySource = 
         <div style={{ height:66, flexShrink:0, display:"flex", alignItems:"center", gap:28, borderBottom:rule }}>
           <div style={{ ...scLabel, width:340 }}>{scoreLabel}</div>
           <div style={{ width:2, height:36, background:SC.line }} />
-          <div style={{ fontSize:46, fontWeight:900, color:SC.navy }}>{isNum(s.finalScore) ? s.finalScore.toFixed(2) : "—"} / 5</div>
-          <span style={{ marginLeft:"auto", padding:"6px 16px", borderRadius:999, background:status.bg, border:`1.5px solid ${status.border}`, color:status.color, fontSize:17, fontWeight:800 }}>
+          <div style={{ fontSize:46, fontWeight:900, color:scoreLook.fg }}>{scoreShown === null ? "—" : scoreShown.toFixed(2)} / 5</div>
+          {scorePct !== null && (
+            <span title="Equivalent percentage on the grade scale (4.0/5 = 90%)"
+              style={{ padding:"5px 14px", borderRadius:999, background:scoreLook.bg, border:`1.5px solid ${scoreLook.bd}`, color:scoreLook.fg, fontSize:20, fontWeight:900 }}>
+              = {scorePct.toFixed(2)}%
+            </span>
+          )}
+          <span style={{ marginLeft:"auto", padding:"6px 16px", borderRadius:999, background:scoreLook.bg, border:`1.5px solid ${scoreLook.bd}`, color:scoreLook.fg, fontSize:17, fontWeight:800 }}>
             {status.label}
           </span>
         </div>
