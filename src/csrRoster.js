@@ -17,22 +17,40 @@ const clean = (s) => (typeof s === "string" ? s.trim() : "");
 export const nameKey = (s) => clean(s).toLowerCase();
 
 const MIGRATION_HINT = "Run csr_roster_active.sql in Supabase (SQL Editor) first.";
+const TEAMS_HINT = "Run csr_roster_teams.sql in Supabase (SQL Editor) first.";
+export const MAX_TEAMS = 2;
 
-// Reads the roster. Falls back gracefully if the `active` column hasn't been added yet.
+// Trims, drops blanks and duplicates (ignoring case), keeps at most 2.
+export function cleanTeams(list) {
+  const out = [];
+  (list || []).forEach(t => {
+    const v = clean(t);
+    if (v && !out.some(o => o.toLowerCase() === v.toLowerCase())) out.push(v);
+  });
+  return out.slice(0, MAX_TEAMS);
+}
+
+// Reads the roster. Falls back gracefully if the SQL files haven't been run yet.
+// Every row comes back with `teams` (0–2 names) and `team` (= the first one).
 export async function fetchRoster() {
-  let needsMigration = false;
-  let { data, error } = await supabase
-    .from("csr_roster")
-    .select("csr_name, team, active, deactivated_at, deactivated_by")
-    .order("csr_name");
+  let needsMigration = false, needsTeamsMigration = false;
+  const tryCols = (cols) => supabase.from("csr_roster").select(cols).order("csr_name");
+  let { data, error } = await tryCols("csr_name, team, teams, active, deactivated_at, deactivated_by");
+  if (error) {
+    needsTeamsMigration = true;
+    ({ data, error } = await tryCols("csr_name, team, active, deactivated_at, deactivated_by"));
+  }
   if (error) {
     needsMigration = true;
-    ({ data, error } = await supabase.from("csr_roster").select("csr_name, team").order("csr_name"));
+    ({ data, error } = await tryCols("csr_name, team"));
   }
   const rows = (!error && data ? data : [])
     .filter(r => clean(r.csr_name))
-    .map(r => ({ ...r, csr_name: clean(r.csr_name), active: r.active !== false }));
-  return { rows, needsMigration, error };
+    .map(r => {
+      const teams = cleanTeams(Array.isArray(r.teams) && r.teams.length ? r.teams : [r.team]);
+      return { ...r, csr_name: clean(r.csr_name), active: r.active !== false, teams, team: teams[0] || null };
+    });
+  return { rows, needsMigration, needsTeamsMigration, error };
 }
 
 export function useCsrRoster() {
@@ -40,14 +58,16 @@ export function useCsrRoster() {
   const [loading, setLoading] = useState(true);
   const [fromDb, setFromDb] = useState(false);
   const [needsMigration, setNeedsMigration] = useState(false);
+  const [needsTeamsMigration, setNeedsTeamsMigration] = useState(false);
   const loadedOnce = useRef(false);
 
   const refresh = useCallback(async () => {
     if (!loadedOnce.current) setLoading(true);
     const res = await fetchRoster();
     if (res.rows.length) { setRows(res.rows); setFromDb(true); }
-    else { setRows(FALLBACK_CSR_NAMES.map(n => ({ csr_name: n, team: null, active: true }))); setFromDb(false); }
+    else { setRows(FALLBACK_CSR_NAMES.map(n => ({ csr_name: n, team: null, teams: [], active: true }))); setFromDb(false); }
     setNeedsMigration(res.needsMigration);
+    setNeedsTeamsMigration(res.needsTeamsMigration);
     loadedOnce.current = true;
     setLoading(false);
   }, []);
@@ -69,7 +89,7 @@ export function useCsrRoster() {
     };
   }, [rows]);
 
-  return { roster: rows, loading, fromDb, needsMigration, refresh, ...derived };
+  return { roster: rows, loading, fromDb, needsMigration, needsTeamsMigration, refresh, ...derived };
 }
 
 // ── Actions ───────────────────────────────────────────────────────────────────
@@ -91,25 +111,30 @@ export async function setCsrActive(name, active, userEmail) {
   return { error: null };
 }
 
-export async function addCsr(name, team, userEmail) {
+export async function addCsr(name, teams, userEmail) {
   const csr_name = clean(name).toUpperCase();
   if (!csr_name) return { error: new Error("Please enter a name.") };
-  const { data, error } = await supabase
-    .from("csr_roster")
-    .insert({ csr_name, team: clean(team) || null, created_by: userEmail || "unknown" })
-    .select("csr_name");
+  const list = cleanTeams(teams);
+  const row = { csr_name, team: list[0] || null, created_by: userEmail || "unknown" };
+  if (list.length) row.teams = list;
+  const { data, error } = await supabase.from("csr_roster").insert(row).select("csr_name");
   if (error) {
     if (error.code === "23505") return { error: new Error(`${csr_name} is already on the roster.`) };
+    if (/teams/.test(error.message || "")) return { error: new Error(`${error.message}. ${TEAMS_HINT}`) };
     return { error };
   }
   if (!data || !data.length) return { error: new Error(`The CSR wasn't added. ${MIGRATION_HINT}`) };
   return { error: null, name: csr_name };
 }
 
-export async function updateCsrTeam(name, team) {
+export async function updateCsrTeams(name, teams) {
+  const list = cleanTeams(teams);
   const { data, error } = await supabase
-    .from("csr_roster").update({ team: clean(team) || null }).eq("csr_name", name).select("csr_name");
-  if (error) return { error };
+    .from("csr_roster")
+    .update({ teams: list.length ? list : null, team: list[0] || null })
+    .eq("csr_name", name)
+    .select("csr_name");
+  if (error) return { error: new Error(`${error.message}. ${TEAMS_HINT}`) };
   if (!data || !data.length) return { error: new Error(`The team wasn't saved. ${MIGRATION_HINT}`) };
   return { error: null };
 }
