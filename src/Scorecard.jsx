@@ -4,9 +4,20 @@
 import { useState, useLayoutEffect, useRef } from "react";
 
 // ─── HELPERS ──────────────────────────────────────────────────────────────────
-export function scalePct(val) { const v = parseFloat(val); return isNaN(v) ? null : (v / 5) * 100; }
-export function kpiPct(val)   { const v = parseFloat(val); return isNaN(v) ? null : v * 100; }
-export function gradePct(val) { const v = parseFloat(val); return isNaN(v) ? null : (v / 5) * 100; }
+// Converts a 0–5 score to a percentage using the company grade scale
+// (the same one shown in the entry forms' grade dropdowns):
+//   5 = 100%   4 = 90%   3 = 80%   2 = 70%   1 = 60%   0 = 0%
+// Between 1 and 5 each point is 10 percentage points, so 4.0/5 is exactly 90%.
+// Between 0 and 1 it rises evenly from 0% to 60%.
+export function scoreToPct(val) {
+  const v = parseFloat(val);
+  if (isNaN(v)) return null;
+  const s = Math.max(0, Math.min(5, v));
+  return s <= 1 ? s * 60 : 50 + s * 10;
+}
+export const scalePct = scoreToPct;   // KRA / behavioral / category scores
+export const gradePct = scoreToPct;   // individual 0–5 grades
+export function kpiPct(val) { const v = parseFloat(val); return isNaN(v) ? null : v * 100; }
 export function fmt(val, d=2) { return val !== null && val !== undefined ? parseFloat(val).toFixed(d) : "—"; }
 export function fmtPct(val, d=2) { return val !== null && val !== undefined ? parseFloat(val).toFixed(d) + "%" : "—"; }
 export const isNum = (v) => v !== null && v !== undefined && !isNaN(v);
@@ -17,20 +28,34 @@ const num = (v) => { const n = parseFloat(v); return isNaN(n) ? null : n; };
 const PHP_FMT = new Intl.NumberFormat("en-PH", { style:"currency", currency:"PHP", minimumFractionDigits:2, maximumFractionDigits:2 });
 export const fmtPeso = (v) => isNum(v) ? PHP_FMT.format(v) : "—";
 
-// ── Overall % (KRA + Behavioral, out of 100%) ──
-// Passing standard: 4.0/5, equivalent to 90% overall.
-export const PASSING_PCT = 90;
-export const KRA_WEIGHT  = 0.5;
-export const BI_WEIGHT   = 0.5;
+// ── Overall % ──
+// Same weights the entry forms use for the final score: KRA 70% + Behavioral 30%.
+// The overall % is simply the final score on the grade scale above, so a score
+// of 4.00/5 or more is always 90% or more (and the other way round).
+export const PASSING_PCT   = 90;   // 4.0/5 — passed (green)
+export const NEAR_PASS_PCT = 85;   // 3.5/5 — 85% to 89.99% is a near miss (orange); under 85% is red
+export const KRA_WEIGHT    = 0.7;
+export const BI_WEIGHT     = 0.3;
+const round2 = (v) => Math.round(v * 100) / 100;
+// The score exactly as the card displays it (toFixed(2)), so "4.00 / 5" is never shown next to 89.9x%.
+const shownScore = (v) => Number(Number(v).toFixed(2));
 export function overallPct(s) {
   if (!s) return null;
+  if (isNum(s.finalScore)) return round2(scoreToPct(shownScore(s.finalScore)));
   const k = scalePct(s.kraTotal), b = scalePct(s.biScore);
   if (k === null && b === null) return null;
-  if (k === null) return b;
-  if (b === null) return k;
-  return (k * KRA_WEIGHT + b * BI_WEIGHT) / (KRA_WEIGHT + BI_WEIGHT);
+  if (k === null) return round2(b);
+  if (b === null) return round2(k);
+  return round2(k * KRA_WEIGHT + b * BI_WEIGHT);
 }
-export const isPassing = (pct) => isNum(pct) && pct >= PASSING_PCT;
+export const isPassing = (pct) => isNum(pct) && round2(pct) >= PASSING_PCT;
+// "pass" (≥ 90%, green) · "near" (85–89.99%, orange) · "fail" (< 85%, red) · "none"
+export function overallBand(pct) {
+  if (!isNum(pct)) return "none";
+  const p = round2(pct);
+  return p >= PASSING_PCT ? "pass" : p >= NEAR_PASS_PCT ? "near" : "fail";
+}
+export const scorePasses = (score) => isNum(parseFloat(score)) && isPassing(scoreToPct(shownScore(score)));
 
 export function getStatus(score) {
   if (score === null || score === undefined) return { label:"No Data", color:"#94a3b8", bg:"#f1f5f9", border:"#e2e8f0" };
@@ -141,7 +166,7 @@ const WEEKS = ["Week 1","Week 2","Week 3","Week 4"];
 
 // Basis panel colours: value turns red when it misses its target, green otherwise.
 export const BASIS_TARGETS = {
-  rtsMaxPct: 18,   // RTS %: under 18% green, 18% or more red
+  rtsMaxPct: 18,   // RTS %: 18% or below green (passing), above 18% red
   dsrMinPct: 82,   // Delivery Success: 82% or more green, under 82% red
   rmoMinPct: 85,   // RMO Rate: 85% or more green, under 85% red
   escMin:    21,   // ESC Points: 21 or more green, under 21 red
@@ -222,11 +247,12 @@ function ScCell({ children, first }) {
   );
 }
 
-function ScMark({ ok, size=26 }) {
+function ScMark({ ok, near, size=26 }) {
+  const look = ok ? { bg:SC.goodChip, fg:SC.good, ch:"✓" } : near ? { bg:SC.warnBg, fg:SC.warn, ch:"!" } : { bg:"#fbd9c9", fg:SC.bad, ch:"✕" };
   return (
     <span style={{ width:size, height:size, borderRadius:999, flexShrink:0, display:"inline-flex", alignItems:"center", justifyContent:"center",
-      background: ok ? SC.goodChip : "#fbd9c9", color: ok ? SC.good : SC.bad, fontSize:size*0.62, fontWeight:900, lineHeight:1 }}>
-      {ok ? "✓" : "✕"}
+      background:look.bg, color:look.fg, fontSize:size*0.62, fontWeight:900, lineHeight:1 }}>
+      {look.ch}
     </span>
   );
 }
@@ -234,7 +260,8 @@ function ScMark({ ok, size=26 }) {
 function ScWeek({ week, rec, current }) {
   const score = rec ? parseFloat(rec.final_score) : null;
   const has = isNum(score);
-  const ok = has && score >= 4.0;
+  const ok = has && scorePasses(score);
+  const wb = has ? overallBand(scoreToPct(Number(score.toFixed(2)))) : "none";   // same 3 colours as the overall result
   return (
     <div style={{ position:"relative", flex:1, height:112, borderRadius:12, display:"flex", flexDirection:"column", alignItems:"center", justifyContent:"center", gap:6,
       background: ok ? SC.goodBg : current ? "#f3f5fa" : "transparent",
@@ -243,12 +270,12 @@ function ScWeek({ week, rec, current }) {
         <div style={{ position:"absolute", top:-13, padding:"2px 10px", borderRadius:999, background:SC.navy, color:"#fff", fontSize:12, fontWeight:800, letterSpacing:"0.06em" }}>THIS WEEK</div>
       )}
       <div style={{ fontSize:21, fontWeight:800, color:SC.navy }}>{week.toUpperCase()}</div>
-      <div style={{ fontSize:32, fontWeight:900, lineHeight:1, color: !has ? SC.faint : ok ? SC.good : SC.warn }}>
+      <div style={{ fontSize:32, fontWeight:900, lineHeight:1, color: { none:SC.faint, pass:SC.good, near:SC.warn, fail:SC.bad }[wb] }}>
         {has ? score.toFixed(2) : "—"} / 5
       </div>
       <div style={{ display:"inline-flex", alignItems:"center", gap:6, padding:"4px 12px", borderRadius:999,
-        background: !has ? "#eef1f5" : ok ? SC.goodChip : SC.badBg, fontSize:14, fontWeight:800, color:SC.navy }}>
-        {has && <ScMark ok={ok} size={18} />}
+        background: !has ? "#eef1f5" : ok ? SC.goodChip : wb === "near" ? SC.warnBg : SC.badBg, fontSize:14, fontWeight:800, color:SC.navy }}>
+        {has && <ScMark ok={ok} near={wb === "near"} size={18} />}
         {!has ? "NO DATA" : ok ? "MEETS STANDARD" : "BELOW STANDARD"}
       </div>
     </div>
@@ -287,9 +314,15 @@ export function Scorecard({ kind = "monthly", csr, period, s, isMonthlySource = 
   const pct = overallPct(s);
   const has = pct !== null;
   const pass = isPassing(pct);
+  const band = overallBand(pct);
   const gap = has ? pct - PASSING_PCT : null;
   const verdict = !has ? "NO DATA" : pass ? "PASSED" : "BELOW PASSING";
-  const tone = !has ? { fg:SC.muted, bg:"#eef1f5" } : pass ? { fg:SC.good, bg:SC.goodBg } : { fg:SC.bad, bg:SC.badBg };
+  const tone = {
+    none: { fg:SC.muted, bg:"#eef1f5" },
+    pass: { fg:SC.good,  bg:SC.goodBg },   // 90% and up
+    near: { fg:SC.warn,  bg:SC.warnBg },   // 85% – 89.99%
+    fail: { fg:SC.bad,   bg:SC.badBg },    // under 85%
+  }[band];
   const status = getStatus(s.finalScore);
   const { strengths, focus } = scorecardHighlights(s);
 
@@ -309,7 +342,7 @@ export function Scorecard({ kind = "monthly", csr, period, s, isMonthlySource = 
   const upsP = ratePct(s.upsRaw);
   const B = BASIS_TARGETS;
   const basis = [
-    { icon:"🚚", label:"RTS %",             val: fmtPct(rtsP),  warn: isNum(rtsP) && rtsP >= B.rtsMaxPct },
+    { icon:"🚚", label:"RTS %",             val: fmtPct(rtsP),  warn: isNum(rtsP) && rtsP > B.rtsMaxPct },
     { icon:"✅", label:"Delivery Success",  val: fmtPct(dsrP),  warn: isNum(dsrP) && dsrP < B.dsrMinPct },
     { icon:"📞", label:"Weekly RMO Rate",   val: fmtPct(rmoP),  warn: isNum(rmoP) && rmoP < B.rmoMinPct },
     { icon:"⭐", label:"ESC Points",        val: isNum(s.escPoints) ? s.escPoints.toFixed(1) : "—", warn: isNum(s.escPoints) && s.escPoints < B.escMin },
@@ -361,7 +394,7 @@ export function Scorecard({ kind = "monthly", csr, period, s, isMonthlySource = 
           </ScCell>
           <ScCell>
             <div style={{ fontSize:16.5, fontWeight:700, color:SC.ink, whiteSpace:"nowrap" }}>Passing standard: 4.0/5 or {PASSING_PCT}%</div>
-            <div style={{ fontSize:22, fontWeight:800, lineHeight:1.2, color: !has ? SC.faint : pass ? SC.good : SC.bad }}>
+            <div style={{ fontSize:22, fontWeight:800, lineHeight:1.2, color: has ? tone.fg : SC.faint }}>
               {has ? `${Math.abs(gap).toFixed(2)} percentage points ${gap >= 0 ? "above" : "below"} passing` : "No overall result yet"}
             </div>
           </ScCell>
@@ -398,13 +431,17 @@ export function Scorecard({ kind = "monthly", csr, period, s, isMonthlySource = 
 
         {/* Legend */}
         <div style={{ height:48, flexShrink:0, margin:"12px 0", display:"flex", alignItems:"center", border:`1.5px solid ${SC.navy}`, borderRadius:10, overflow:"hidden", fontSize:17, color:SC.ink }}>
-          <div style={{ background:SC.navy, color:"#fff", fontWeight:800, fontSize:19, padding:"0 22px", height:"100%", display:"flex", alignItems:"center" }}>LEGEND</div>
-          <div style={{ display:"flex", alignItems:"center", gap:10, padding:"0 20px", ...ellipsis }}>
-            <ScMark ok /> <span><b>PASSING STANDARD:</b> 4.0/5 = {PASSING_PCT}% or higher</span>
+          <div style={{ background:SC.navy, color:"#fff", fontWeight:800, fontSize:19, padding:"0 20px", height:"100%", display:"flex", alignItems:"center" }}>LEGEND</div>
+          <div style={{ display:"flex", alignItems:"center", gap:8, padding:"0 16px", ...ellipsis }}>
+            <ScMark ok size={24} /> <span><b>PASSING:</b> 4.0/5 = {PASSING_PCT}% or higher</span>
           </div>
           <div style={{ width:1.5, height:26, background:SC.line }} />
-          <div style={{ display:"flex", alignItems:"center", gap:10, padding:"0 20px", ...ellipsis }}>
-            <ScMark ok={false} /> <span><b>BELOW PASSING:</b> below 4.0/5 or below {PASSING_PCT}%</span>
+          <div style={{ display:"flex", alignItems:"center", gap:8, padding:"0 16px", ...ellipsis }}>
+            <ScMark near size={24} /> <span><b>NEAR:</b> {NEAR_PASS_PCT}% – {(PASSING_PCT - 0.01).toFixed(2)}%</span>
+          </div>
+          <div style={{ width:1.5, height:26, background:SC.line }} />
+          <div style={{ display:"flex", alignItems:"center", gap:8, padding:"0 16px", ...ellipsis }}>
+            <ScMark ok={false} size={24} /> <span><b>BELOW:</b> under {NEAR_PASS_PCT}%</span>
           </div>
         </div>
 
