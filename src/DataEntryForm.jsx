@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { supabase } from "./supabaseClient";
+import { fetchRoster } from "./csrRoster";
 
 function calcRtsPct(d,f,r){const D=parseFloat(d)||0,F=parseFloat(f)||0,R=parseFloat(r)||0,t=D+F+R;return t===0?0:(F+R)/t;}
 function calcDeliverySuccessRate(d,f,r){const D=parseFloat(d)||0,F=parseFloat(f)||0,R=parseFloat(r)||0,t=D+F+R;return t===0?0:D/t;}
@@ -317,9 +318,10 @@ export default function DataEntryForm({user}){
   // Falls back to the hardcoded list only if the table is empty or the migration hasn't run yet.
   const refreshRoster=async()=>{
     setRosterLoading(true);
-    const{data,error}=await supabase.from("csr_roster").select("csr_name, team").order("csr_name");
-    if(!error&&data&&data.length>0){setCsrRoster(data);}
-    else{setCsrRoster(FALLBACK_CSR_NAMES.map(n=>({csr_name:n,team:null})));}
+    // Includes inactive CSRs (active:false) so their old entries can still be opened and edited.
+    const{rows}=await fetchRoster();
+    if(rows.length>0){setCsrRoster(rows);}
+    else{setCsrRoster(FALLBACK_CSR_NAMES.map(n=>({csr_name:n,team:null,active:true})));}
     setRosterLoading(false);
   };
 
@@ -534,7 +536,7 @@ export default function DataEntryForm({user}){
               <label style={lBase}>Employee Name *</label>
               <select value={employeeName} onChange={e=>{setEmployeeName(e.target.value);setCustomName("");}} disabled={isReadOnly} style={isReadOnly?iDis:iBase}>
                 <option value="">{rosterLoading?"Loading CSR list…":"Select CSR..."}</option>
-                {csrRoster.map(r=><option key={r.csr_name} value={r.csr_name}>{r.csr_name}</option>)}
+                {csrRoster.filter(r=>r.active!==false||r.csr_name===employeeName).map(r=><option key={r.csr_name} value={r.csr_name}>{r.csr_name}{r.active===false?" (inactive)":""}</option>)}
                 <option value="__custom__">Other (type below)</option>
               </select>
               {employeeName==="__custom__"&&<p style={{fontSize:11,color:T.accent2,marginTop:6}}>This name will be added to the CSR list automatically once you save.</p>}
