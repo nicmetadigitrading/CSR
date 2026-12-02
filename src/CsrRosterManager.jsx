@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useCallback } from "react";
 import {
-  useCsrRoster, setCsrActive, addCsr, updateCsrTeam, deleteCsrIfUnused, countRecordsByCsr, nameKey,
+  useCsrRoster, setCsrActive, addCsr, updateCsrTeams, deleteCsrIfUnused, countRecordsByCsr, nameKey, cleanTeams,
 } from "./csrRoster";
 
 const KNOWN_TEAMS = [
@@ -23,15 +23,15 @@ const btn = (kind) => ({
 });
 
 export default function CsrRosterManager({ user, onChanged }) {
-  const { roster, loading, fromDb, needsMigration, refresh } = useCsrRoster();
+  const { roster, loading, fromDb, needsMigration, needsTeamsMigration, refresh } = useCsrRoster();
   const [counts, setCounts] = useState(undefined);       // undefined = loading, null = unavailable
   const [filter, setFilter] = useState("active");
   const [search, setSearch] = useState("");
   const [newName, setNewName] = useState("");
-  const [newTeam, setNewTeam] = useState("");
+  const [newTeams, setNewTeams] = useState(["", ""]);
   const [busy, setBusy] = useState(null);                 // csr_name (or "__add__") being saved
   const [msg, setMsg] = useState(null);                   // { type:"ok"|"err", text }
-  const [teamDrafts, setTeamDrafts] = useState({});
+  const [teamDrafts, setTeamDrafts] = useState({});      // csr_name → [team1, team2] being edited
 
   const loadCounts = useCallback(async () => { setCounts(await countRecordsByCsr()); }, []);
   useEffect(() => { loadCounts(); }, [loadCounts]);
@@ -40,7 +40,7 @@ export default function CsrRosterManager({ user, onChanged }) {
   const afterChange = async () => { await refresh(); onChanged?.(); };
 
   const teams = useMemo(
-    () => [...new Set([...KNOWN_TEAMS, ...roster.map(r => r.team).filter(Boolean)])].sort(),
+    () => [...new Set([...KNOWN_TEAMS, ...roster.flatMap(r => r.teams || [])])].sort(),
     [roster]
   );
   const activeCount = roster.filter(r => r.active).length;
@@ -76,24 +76,31 @@ export default function CsrRosterManager({ user, onChanged }) {
   const handleAdd = async (e) => {
     e.preventDefault();
     setBusy("__add__");
-    const { error, name } = await addCsr(newName, newTeam, user?.email);
+    const { error, name } = await addCsr(newName, newTeams, user?.email);
     setBusy(null);
     if (error) return say("err", error.message);
-    setNewName(""); setNewTeam("");
+    setNewName(""); setNewTeams(["", ""]);
     await afterChange();
     say("ok", `${name} was added to the roster.`);
   };
 
-  const saveTeam = async (r) => {
+  const teamsOf = (r) => teamDrafts[r.csr_name] ?? [r.teams?.[0] || "", r.teams?.[1] || ""];
+  const setTeamDraft = (r, i, value) => {
+    const next = [...teamsOf(r)]; next[i] = value;
+    setTeamDrafts(p => ({ ...p, [r.csr_name]: next }));
+  };
+  const saveTeams = async (r) => {
     const draft = teamDrafts[r.csr_name];
-    if (draft === undefined || (draft || "") === (r.team || "")) return;
-    setBusy(r.csr_name);
-    const { error } = await updateCsrTeam(r.csr_name, draft);
-    setBusy(null);
+    if (draft === undefined) return;
+    const list = cleanTeams(draft);
     setTeamDrafts(p => { const n = { ...p }; delete n[r.csr_name]; return n; });
+    if (list.join("|").toLowerCase() === (r.teams || []).join("|").toLowerCase()) return;
+    setBusy(r.csr_name);
+    const { error } = await updateCsrTeams(r.csr_name, list);
+    setBusy(null);
     if (error) return say("err", error.message);
     await afterChange();
-    say("ok", `${r.csr_name}'s team was updated.`);
+    say("ok", list.length ? `${r.csr_name}'s team${list.length > 1 ? "s were" : " was"} set to ${list.join(" + ")}.` : `${r.csr_name}'s team was cleared.`);
   };
 
   const chip = (val, label, n) => (
@@ -124,6 +131,12 @@ export default function CsrRosterManager({ user, onChanged }) {
           Until then, CSRs can't be marked inactive.
         </div>
       )}
+      {!needsMigration && needsTeamsMigration && fromDb && (
+        <div style={{ padding:"12px 16px", borderRadius:10, background:C.amberSoft, border:"1px solid #fcd34d", color:C.amber, fontSize:13 }}>
+          <b>One-time setup needed for 2 teams:</b> run <code>csr_roster_teams.sql</code> in Supabase → SQL Editor, then refresh this page.
+          Until then, each CSR can only keep one team.
+        </div>
+      )}
 
       {msg && (
         <div style={{ padding:"10px 16px", borderRadius:10, fontSize:13, fontWeight:600,
@@ -138,7 +151,8 @@ export default function CsrRosterManager({ user, onChanged }) {
       <form onSubmit={handleAdd} style={{ background:"#fff", border:`1px solid ${C.border}`, borderRadius:12, padding:"14px 16px", display:"flex", gap:10, alignItems:"center", flexWrap:"wrap" }}>
         <span style={{ fontSize:12, fontWeight:800, color:C.muted, textTransform:"uppercase", letterSpacing:"0.08em" }}>Add CSR</span>
         <input value={newName} onChange={e => setNewName(e.target.value)} placeholder="Full name" style={{ ...input, minWidth:260 }} />
-        <input value={newTeam} onChange={e => setNewTeam(e.target.value)} placeholder="Team (optional)" list="roster-teams" style={{ ...input, minWidth:180 }} />
+        <input value={newTeams[0]} onChange={e => setNewTeams(([, b]) => [e.target.value, b])} placeholder="Team (optional)" list="roster-teams" style={{ ...input, minWidth:170 }} />
+        <input value={newTeams[1]} onChange={e => setNewTeams(([a]) => [a, e.target.value])} placeholder="2nd team (optional)" list="roster-teams" disabled={!newTeams[0].trim()} style={{ ...input, minWidth:170, opacity: newTeams[0].trim() ? 1 : 0.5 }} />
         <button type="submit" disabled={busy === "__add__" || !newName.trim()} style={{ ...btn("primary"), opacity: (busy === "__add__" || !newName.trim()) ? 0.5 : 1 }}>
           {busy === "__add__" ? "Adding…" : "+ Add"}
         </button>
@@ -157,7 +171,7 @@ export default function CsrRosterManager({ user, onChanged }) {
       <div style={{ background:"#fff", border:`1px solid ${C.border}`, borderRadius:12, overflow:"hidden" }}>
         <div style={{ overflowX:"auto" }}>
           <table style={{ width:"100%", borderCollapse:"collapse" }}>
-            <thead><tr>{["CSR Name","Team","Saved Records","Status",""].map(h => <th key={h} style={th}>{h}</th>)}</tr></thead>
+            <thead><tr>{["CSR Name","Team(s) · up to 2","Saved Records","Status",""].map(h => <th key={h} style={th}>{h}</th>)}</tr></thead>
             <tbody>
               {loading ? (
                 <tr><td colSpan={5} style={{ ...td, textAlign:"center", color:C.muted, padding:32 }}>Loading roster…</td></tr>
@@ -176,14 +190,26 @@ export default function CsrRosterManager({ user, onChanged }) {
                       {!r.active && <span style={{ marginLeft:8, fontSize:10, fontWeight:800, padding:"2px 8px", borderRadius:99, background:"#EEF1F6", color:C.muted, border:`1px solid ${C.border}` }}>INACTIVE</span>}
                     </td>
                     <td style={td}>
-                      <input
-                        value={teamDrafts[r.csr_name] ?? r.team ?? ""}
-                        onChange={e => setTeamDrafts(p => ({ ...p, [r.csr_name]: e.target.value }))}
-                        onBlur={() => saveTeam(r)}
-                        onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }}
-                        list="roster-teams" placeholder="—" disabled={isBusy || !fromDb}
-                        style={{ ...input, padding:"5px 10px", width:170, fontSize:12 }}
-                      />
+                      {/* Saves when focus leaves both boxes (moving from box 1 to box 2 doesn't save yet). */}
+                      <div
+                        style={{ display:"flex", gap:6, alignItems:"center" }}
+                        onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) saveTeams(r); }}
+                      >
+                        {[0, 1].map(i => {
+                          const vals = teamsOf(r);
+                          const off = isBusy || !fromDb || (i === 1 && (needsTeamsMigration || !vals[0].trim()));
+                          return (
+                            <input
+                              key={i}
+                              value={vals[i]}
+                              onChange={e => setTeamDraft(r, i, e.target.value)}
+                              onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }}
+                              list="roster-teams" placeholder={i === 0 ? "—" : "+ 2nd team"} disabled={off}
+                              style={{ ...input, padding:"5px 10px", width:150, fontSize:12, opacity: off && i === 1 ? 0.45 : 1 }}
+                            />
+                          );
+                        })}
+                      </div>
                     </td>
                     <td style={{ ...td, color:C.muted }}>{counts === undefined ? "…" : n === null ? "—" : n}</td>
                     <td style={{ ...td, fontSize:12, color:C.muted }}>
