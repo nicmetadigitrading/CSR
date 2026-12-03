@@ -1,464 +1,538 @@
-import { useState, useEffect, useMemo } from "react";
-import { supabase } from "./supabaseClient";
-import { Scorecard, ScaledCanvas, recordToStats, averageStats, saveElementAsImage, safeName, getStatus } from "./Scorecard";
-import { useCsrRoster } from "./csrRoster";
+// Shared one-page scorecard used by both MonthlyDashboard and WeeklyDashboard.
+// Scoring helpers, pass rules, colour targets and image export all live here,
+// so the two dashboards always look and score the same way.
+import { useState, useLayoutEffect, useRef } from "react";
 
-const DEFAULT_CSR_NAMES = [
-  "ALPHE BALAKID","CEDRIC JOSH DENIEGA","CHYNNA TORNO","ERVIN ESCARDA",
-  "FRANZGIAN CASTOR","JERALD BYRON CEPE","KATE VALEIZZE HOPE PEDARSE",
-  "KENNETH ELBANBUENA","LANCE BORLADO","PRINCESS ALEYAH BORLADO",
-  "RACHEL HATE","RAINE CHAVEZ","RAZEL HILA","RHEA MAE TUGADO",
-  "ROXANNE SOLIS","VENICE CUATON","YANO HITOSIS","ANGELO PROVIDO",
-];
-const MONTHS = ["January","February","March","April","May","June","July","August","September","October","November","December"];
+// ─── HELPERS ──────────────────────────────────────────────────────────────────
+// Converts a 0–5 score to a percentage using the company grade scale
+// (the same one shown in the entry forms' grade dropdowns):
+//   5 = 100%   4 = 90%   3 = 80%   2 = 70%   1 = 60%   0 = 0%
+// Between 1 and 5 each point is 10 percentage points, so 4.0/5 is exactly 90%.
+// Between 0 and 1 it rises evenly from 0% to 60%.
+export function scoreToPct(val) {
+  const v = parseFloat(val);
+  if (isNaN(v)) return null;
+  const s = Math.max(0, Math.min(5, v));
+  return s <= 1 ? s * 60 : 50 + s * 10;
+}
+export const scalePct = scoreToPct;   // KRA / behavioral / category scores
+export const gradePct = scoreToPct;   // individual 0–5 grades
+export function kpiPct(val) { const v = parseFloat(val); return isNaN(v) ? null : v * 100; }
+export function fmt(val, d=2) { return val !== null && val !== undefined ? parseFloat(val).toFixed(d) : "—"; }
+export function fmtPct(val, d=2) { return val !== null && val !== undefined ? parseFloat(val).toFixed(d) + "%" : "—"; }
+export const isNum = (v) => v !== null && v !== undefined && !isNaN(v);
+export const ratePct = (v) => !isNum(v) ? null : (v > 1 ? v : v * 100); // handles 0.62 or 62
+const num = (v) => { const n = parseFloat(v); return isNaN(n) ? null : n; };
+
+// Philippine peso, e.g. ₱1,234,567.89
+const PHP_FMT = new Intl.NumberFormat("en-PH", { style:"currency", currency:"PHP", minimumFractionDigits:2, maximumFractionDigits:2 });
+export const fmtPeso = (v) => isNum(v) ? PHP_FMT.format(v) : "—";
+
+// ── Overall % ──
+// Same weights the entry forms use for the final score: KRA 70% + Behavioral 30%.
+// The overall % is simply the final score on the grade scale above, so a score
+// of 4.00/5 or more is always 90% or more (and the other way round).
+export const PASSING_PCT   = 90;   // 4.0/5 — passed (green)
+export const NEAR_PASS_PCT = 85;   // 3.5/5 — 85% to 89.99% is a near miss (orange); under 85% is red
+export const KRA_WEIGHT    = 0.7;
+export const BI_WEIGHT     = 0.3;
+const round2 = (v) => Math.round(v * 100) / 100;
+// The score exactly as the card displays it (toFixed(2)), so "4.00 / 5" is never shown next to 89.9x%.
+const shownScore = (v) => Number(Number(v).toFixed(2));
+export function overallPct(s) {
+  if (!s) return null;
+  if (isNum(s.finalScore)) return round2(scoreToPct(shownScore(s.finalScore)));
+  const k = scalePct(s.kraTotal), b = scalePct(s.biScore);
+  if (k === null && b === null) return null;
+  if (k === null) return round2(b);
+  if (b === null) return round2(k);
+  return round2(k * KRA_WEIGHT + b * BI_WEIGHT);
+}
+export const isPassing = (pct) => isNum(pct) && round2(pct) >= PASSING_PCT;
+// "pass" (≥ 90%, green) · "near" (85–89.99%, orange) · "fail" (< 85%, red) · "none"
+export function overallBand(pct) {
+  if (!isNum(pct)) return "none";
+  const p = round2(pct);
+  return p >= PASSING_PCT ? "pass" : p >= NEAR_PASS_PCT ? "near" : "fail";
+}
+export const scorePasses = (score) => isNum(parseFloat(score)) && isPassing(scoreToPct(shownScore(score)));
+
+export function getStatus(score) {
+  if (score === null || score === undefined) return { label:"No Data", color:"#94a3b8", bg:"#f1f5f9", border:"#e2e8f0" };
+  if (score >= 4.5) return { label:"Outstanding",      color:"#16a34a", bg:"#f0fdf4", border:"#bbf7d0" };
+  if (score >= 4.0) return { label:"Good Performance", color:"#65a30d", bg:"#f7fee7", border:"#d9f99d" };
+  if (score >= 3.5) return { label:"Needs Monitoring", color:"#d97706", bg:"#fffbeb", border:"#fde68a" };
+  if (score >= 3.0) return { label:"For Coaching",     color:"#ea580c", bg:"#fff7ed", border:"#fed7aa" };
+  return               { label:"Critical",             color:"#dc2626", bg:"#fef2f2", border:"#fecaca" };
+}
+
+// One performance_entries row → the stats shape the card reads.
+export function recordToStats(r) {
+  if (!r) return null;
+  return {
+    weeksPresent: 1,
+    finalScore: num(r.final_score),
+    kraTotal:   num(r.kra_total),
+    biScore:    num(r.bi_score),
+    kraBP:      num(r.kra_bp),
+    kraCust:    num(r.kra_customer),
+    kraPlp:     num(r.kra_people),
+    kraFin:     num(r.kra_financial),
+    bi1: num(r.bi1), bi2: num(r.bi2), bi3: num(r.bi3), bi5: num(r.bi5),
+    rmoScore:  kpiPct(num(r.rmo_kpi_score)),
+    rtsScore:  kpiPct(num(r.rts_kpi_score)),
+    convScore: kpiPct(num(r.conversion_kpi_score)),
+    dsrScore:  kpiPct(num(r.delivery_success_kpi_score)),
+    upsScore:  kpiPct(num(r.upsell_kpi_score)),
+    escKpi:    num(r.esc_kpi_score),
+    verifiedPct: gradePct(num(r.g_4_1_4)),   // Verified Calls (weekly form)
+    salesEncPct: gradePct(num(r.g_6_1_1)),   // Sales Encoding Accuracy (weekly form)
+    delivered: num(r.delivered),
+    returned:  num(r.returned),
+    escPoints: num(r.esc_points),
+    convRoas:  num(r.conversion_roas),
+    rtsRaw:    num(r.rts_pct),
+    dsrRaw:    num(r.delivery_success_rate),
+    rmoRaw:    num(r.weekly_rmo_rate),
+    upsRaw:    num(r.upsell_rate),
+  };
+}
+
+// Average of several weeks (each from recordToStats). Weeks missing a value are skipped for that value.
+export function averageStats(list) {
+  const rows = (list || []).filter(Boolean);
+  if (!rows.length) return null;
+  const out = { weeksPresent: rows.length };
+  const keys = new Set(rows.flatMap(r => Object.keys(r)));
+  keys.forEach(k => {
+    if (k === "weeksPresent") return;
+    const v = rows.map(r => r[k]).filter(isNum);
+    out[k] = v.length ? v.reduce((a, b) => a + b, 0) / v.length : null;
+  });
+  return out;
+}
+
+// ─── SAVE AS IMAGE ────────────────────────────────────────────────────────────
+// Loads html-to-image once from a CDN (no npm install needed).
+let _htmlToImage = null;
+function loadHtmlToImage() {
+  if (window.htmlToImage) return Promise.resolve(window.htmlToImage);
+  if (_htmlToImage) return _htmlToImage;
+  _htmlToImage = new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = "https://cdn.jsdelivr.net/npm/html-to-image@1.11.11/dist/html-to-image.js";
+    s.async = true;
+    s.onload = () => window.htmlToImage ? resolve(window.htmlToImage) : reject(new Error("html-to-image failed to load"));
+    s.onerror = () => { _htmlToImage = null; reject(new Error("Could not load the image library. Check your internet connection.")); };
+    document.head.appendChild(s);
+  });
+  return _htmlToImage;
+}
+
+// Saves ONLY the scorecard element as one PNG (no app nav, no buttons).
+// The one-page card is a fixed 1536 × 1024 canvas, so its PNG is always 3:2
+// (3072 × 2048 at pixelRatio 2), whatever the screen size.
+export async function saveElementAsImage(el, filename) {
+  if (!el) return;
+  const lib = await loadHtmlToImage();
+
+  // Let wide tables expand so nothing is cut off by horizontal scroll.
+  const scrollers = Array.from(el.querySelectorAll("*")).filter(n => n.style && n.style.overflowX === "auto");
+  scrollers.forEach(n => { n.dataset.prevOverflow = n.style.overflowX; n.style.overflowX = "visible"; });
+
+  const width  = Math.max(el.scrollWidth, el.offsetWidth);
+  const height = el.scrollHeight;
+  const opts = {
+    backgroundColor: "#f8fafc",
+    pixelRatio: 2,
+    width, height,
+    style: { margin:"0", maxWidth:"none", width: width + "px", transform:"none" },
+    filter: (node) => !(node.classList && node.classList.contains("no-print")),
+    cacheBust: true,
+  };
+
+  try {
+    let dataUrl;
+    try {
+      dataUrl = await lib.toPng(el, opts);
+    } catch (e) {
+      // Retry without embedding web fonts (some browsers block cross-origin font CSS)
+      dataUrl = await lib.toPng(el, { ...opts, skipFonts: true });
+    }
+    const a = document.createElement("a");
+    a.href = dataUrl;
+    a.download = filename;
+    document.body.appendChild(a); a.click(); a.remove();
+  } finally {
+    scrollers.forEach(n => { n.style.overflowX = n.dataset.prevOverflow; delete n.dataset.prevOverflow; });
+  }
+}
+
+export const safeName = (s) => String(s).replace(/[^\w-]+/g, "_");
+
+// ─── ONE-PAGE SCORECARD ───────────────────────────────────────────────────────
+// Drawn on a fixed 1536 × 1024 (3:2) canvas and scaled to fit the screen, so the
+// on-screen card, the saved PNG and every CSR's card all keep the same proportions.
+export const CANVAS_W = 1536;
+export const CANVAS_H = 1024;
+const SIDEBAR_W = 400;
 const WEEKS = ["Week 1","Week 2","Week 3","Week 4"];
 
-// ── Weekly wording ─────────────────────────────────────────────────────────────
-function autoInsight(score) {
-  if (score === null) return "Insufficient data for this week.";
-  if (score >= 4.5) return "Exceptional performance this week! All KPIs are above target. Keep up the excellent work and continue setting the standard for the team.";
-  if (score >= 4.0) return "Good performance this week. Keep up the good work and stay consistent. Focus on improving follow-ups and ESC to reach your full potential!";
-  if (score >= 3.5) return "You're in the monitoring zone. Some KPIs need attention. Focus on consistency and discipline to move up to the Good tier next week.";
-  if (score >= 3.0) return "Performance is below target this week. Immediate coaching and structured improvement plan is needed to get back on track.";
-  return "Critical performance level. Urgent intervention required. Please coordinate with your Team Leader immediately for a coaching session.";
-}
+// Basis panel colours: value turns red when it misses its target, green otherwise.
+export const BASIS_TARGETS = {
+  rtsMaxPct: 18,   // RTS %: 18% or below green (passing), above 18% red
+  dsrMinPct: 82,   // Delivery Success: 82% or more green, under 82% red
+  rmoMinPct: 85,   // RMO Rate: 85% or more green, under 85% red
+  escMin:    21,   // ESC Points: 21 or more green, under 21 red
+  roasMin:   6.0,  // Conversion (ROAS): 6.0 or more green, under 6.0 red
+  upsMinPct: 30,   // Upsell Rate: 30% or more green, under 30% red
+};
 
-function autoActionPlan(score) {
-  if (score === null) return "Enter this week's data to generate an action plan.";
-  if (score >= 4.5) return "Continue your excellent practices and help mentor lower-performing team members.";
-  if (score >= 4.0) return "Focus on your weakest KPI this week. Set a daily target and track your progress consistently.";
-  if (score >= 3.5) return "Schedule a 1-on-1 with your TL. Review your call recordings and identify specific improvement areas.";
-  return "Attend structured coaching sessions daily. Follow the improvement plan set by your Team Leader.";
-}
+const SC = {
+  navy:"#0f1f4b", ink:"#1e293b", muted:"#475569", faint:"#94a3b8", line:"#d9dee7",
+  good:"#0f8a5f", goodBg:"#e4f5ef", goodBd:"#a7dcc8", goodChip:"#c8ecdf",
+  bad:"#c0261c", badBg:"#fde6d2",
+  warn:"#e07b00", warnBg:"#fdebd3",
+  bar:"#1d4ed8", track:"#e5e9f0",
+};
+const scLabel = { fontSize:23, fontWeight:800, color:SC.navy, textTransform:"uppercase", letterSpacing:"0.01em", lineHeight:1.15 };
+const ellipsis = { whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" };
 
-// ── Week range ─────────────────────────────────────────────────────────────────
-// Every month has exactly Week 1–4 in this system, so 4 consecutive weeks = 1 month
-// (e.g. Nov W2 → Dec W1). Nov W2 → Dec W2 is 5 weeks.
-const MAX_RANGE_WEEKS = 6;
-const WEEKS_PER_YEAR = MONTHS.length * WEEKS.length;   // 48
-
-function buildRange(fromMonth, fromWeek, toMonth, toWeek, startYear) {
-  const fromIdx = MONTHS.indexOf(fromMonth) * 4 + WEEKS.indexOf(fromWeek);
-  let toIdx = MONTHS.indexOf(toMonth) * 4 + WEEKS.indexOf(toWeek);
-  if (fromIdx < 0 || toIdx < 0) return [];
-  if (toIdx < fromIdx) toIdx += WEEKS_PER_YEAR;           // e.g. Dec W3 → Jan W2 crosses into next year
-  const slots = [];
-  for (let i = fromIdx; i <= toIdx; i++) {
-    const year = startYear + Math.floor(i / WEEKS_PER_YEAR);
-    const mi = Math.floor((i % WEEKS_PER_YEAR) / 4), wi = i % 4;
-    slots.push({ key:`${year}-${mi}-${wi}`, year, month:MONTHS[mi], week:WEEKS[wi], label:`${MONTHS[mi].slice(0,3)} W${wi + 1}` });
-  }
-  return slots;
-}
-
-function rangeInsight(score) {
-  if (score === null) return "Insufficient data for the selected weeks.";
-  if (score >= 4.5) return "Outstanding across the selected weeks. Keep the standard and help mentor teammates.";
-  if (score >= 4.0) return "Passing across the selected weeks. Stay consistent and lift the weakest KPI.";
-  if (score >= 3.5) return "Near passing for this period. Focus on consistency to cross the 90% mark.";
-  if (score >= 3.0) return "Below target for this period. A structured coaching plan is recommended.";
-  return "Critical for this period. Immediate coaching and close TL follow-up are needed.";
-}
-
-function rangeActionPlan(score) {
-  if (score === null) return "Enter the missing weeks to generate an action plan.";
-  if (score >= 4.5) return "Continue current practices and mentor lower-performing teammates.";
-  if (score >= 4.0) return "Pick the weakest KPI and set a weekly target for the next period.";
-  if (score >= 3.5) return "Weekly 1-on-1 with the TL; review recordings for repeat issues.";
-  return "Daily check-ins with the TL and a written improvement plan.";
-}
-
-// ── MAIN ───────────────────────────────────────────────────────────────────────
-export default function WeeklyDashboard() {
-  const [csrNames,      setCsrNames]      = useState(DEFAULT_CSR_NAMES);
-  const [selectedCSR,   setSelectedCSR]   = useState("");
-  const [selectedMonth, setSelectedMonth] = useState("");
-  const [selectedWeek,  setSelectedWeek]  = useState("");
-  const [monthRows, setMonthRows] = useState([]);   // every entry for this CSR + month
-  const [loading,   setLoading]   = useState(false);
-  const [error,     setError]     = useState(null);
-  const [saving,    setSaving]    = useState(false);
-
-  // ── Week range state ──
-  const thisYear = new Date().getFullYear();
-  const [mode, setMode]           = useState("single");   // "single" | "range"
-  const [fromMonth, setFromMonth] = useState("");
-  const [fromWeek,  setFromWeek]  = useState("Week 1");
-  const [toMonth,   setToMonth]   = useState("");
-  const [toWeek,    setToWeek]    = useState("Week 4");
-  const [startYear, setStartYear] = useState(thisYear);
-  const [rangeRows, setRangeRows] = useState([]);
-  const [excluded,  setExcluded]  = useState(() => new Set());   // slot keys left out of the average
-  const [excludeReason, setExcludeReason] = useState("");
-  const isRange = mode === "range";
-
-  // Inactive CSRs stay viewable here (their history is kept), grouped at the bottom.
-  const { allNames: rosterNames, isInactive } = useCsrRoster();
-  const pickerNames = useMemo(
-    () => Array.from(new Set([...csrNames, ...rosterNames])).sort((a, b) => a.localeCompare(b)),
-    [csrNames, rosterNames]
-  );
-
-  useEffect(() => {
-    let cancelled = false;
-
-    const loadCSRNames = async () => {
-      const { data, error: err } = await supabase
-        .from("performance_entries")
-        .select("csr_name")
-        .not("csr_name", "is", null);
-
-      if (err) {
-        console.error("Unable to load CSR names:", err);
-        return;
-      }
-
-      const dbNames = (data ?? [])
-        .map(row => typeof row.csr_name === "string" ? row.csr_name.trim() : "")
-        .filter(Boolean);
-
-      if (!cancelled) {
-        setCsrNames(prev =>
-          Array.from(new Set([...prev, ...dbNames]))
-            .sort((a, b) => a.localeCompare(b))
-        );
-      }
-    };
-
-    loadCSRNames();
-    window.addEventListener("focus", loadCSRNames);
-
-    return () => {
-      cancelled = true;
-      window.removeEventListener("focus", loadCSRNames);
-    };
+// Scales a fixed-size child to the available width, keeping its aspect ratio.
+export function ScaledCanvas({ children }) {
+  const outerRef = useRef(null);
+  const [scale, setScale] = useState(1);
+  useLayoutEffect(() => {
+    const el = outerRef.current;
+    if (!el) return;
+    const update = () => setScale(Math.min(1, el.clientWidth / CANVAS_W));
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
   }, []);
-
-  // Fetch the whole month (one query) so the card can show all four weeks,
-  // with the selected week highlighted.
-  useEffect(() => {
-    if (isRange || !selectedCSR || !selectedMonth || !selectedWeek) return;
-    let cancelled = false;
-    (async () => {
-      setLoading(true); setError(null); setMonthRows([]);
-      const { data, error: err } = await supabase
-        .from("performance_entries").select("*")
-        .eq("csr_name", selectedCSR).eq("month", selectedMonth)
-        .order("created_at", { ascending: false });
-      if (cancelled) return;
-      if (err) setError(err.message);
-      else {
-        setMonthRows(data || []);
-        if (!(data || []).some(r => r.week === selectedWeek)) setError("No record found for this selection.");
-      }
-      setLoading(false);
-    })();
-    return () => { cancelled = true; };
-  }, [isRange, selectedCSR, selectedMonth, selectedWeek]);
-
-  // Latest entry per week (rows arrive newest first).
-  const byWeek = useMemo(() => {
-    const out = {};
-    monthRows.forEach(r => { if (!out[r.week]) out[r.week] = r; });
-    return out;
-  }, [monthRows]);
-
-  const record = byWeek[selectedWeek] || null;
-  const stats  = useMemo(() => recordToStats(record), [record]);
-
-  const year = useMemo(() => {
-    if (record && record.year) return record.year;
-    const now = new Date();
-    const mi = MONTHS.indexOf(selectedMonth);
-    return mi > now.getMonth() ? now.getFullYear() - 1 : now.getFullYear();
-  }, [record, selectedMonth]);
-
-  // ── Week range: slots, fetch, average ──
-  const slots = useMemo(
-    () => (fromMonth && toMonth ? buildRange(fromMonth, fromWeek, toMonth, toWeek, startYear) : []),
-    [fromMonth, fromWeek, toMonth, toWeek, startYear]
+  return (
+    <div ref={outerRef} style={{ width:"100%", maxWidth:CANVAS_W, margin:"0 auto" }}>
+      <div style={{ position:"relative", height:CANVAS_H * scale, overflow:"hidden", borderRadius:14 * scale, boxShadow:"0 2px 14px rgba(15,31,75,0.10)" }}>
+        <div style={{ position:"absolute", top:0, left:0, width:CANVAS_W, height:CANVAS_H, transform:`scale(${scale})`, transformOrigin:"top left" }}>
+          {children}
+        </div>
+      </div>
+    </div>
   );
-  const tooLong = slots.length > MAX_RANGE_WEEKS;
-  const slotKey = slots.map(s => s.key).join("|");
+}
 
-  useEffect(() => {
-    if (!isRange || !selectedCSR || !slots.length || tooLong) return;
-    let cancelled = false;
-    (async () => {
-      setLoading(true); setError(null); setRangeRows([]);
-      const months = [...new Set(slots.map(s => s.month))];
-      const { data, error: err } = await supabase
-        .from("performance_entries").select("*")
-        .eq("csr_name", selectedCSR).in("month", months)
-        .order("created_at", { ascending: false });
-      if (cancelled) return;
-      if (err) setError(err.message); else setRangeRows(data || []);
-      setLoading(false);
-    })();
-    return () => { cancelled = true; };
-  }, [isRange, selectedCSR, slotKey, tooLong]); // eslint-disable-line react-hooks/exhaustive-deps
+// Pools KPI + behavioral percentages; behavior items with equal scores are merged
+// (e.g. "Behavior: Accountability & Initiative").
+function scorecardHighlights(s) {
+  const items = [
+    { name:"Verified Calls",   val: isNum(s.verifiedPct) ? s.verifiedPct : gradePct(s.bi1) },
+    { name:"Follow-Ups / RMO", val: s.rmoScore },
+    { name:"ROAS Performance", val: s.convScore },
+    { name:"RTS Compliance",   val: s.rtsScore },
+    { name:"Upsell Rate",      val: s.upsScore },
+    { name:"Delivery Success", val: s.dsrScore },
+    { name:"ESC",              val: kpiPct(s.escKpi) },
+    { name:"Sales Encoding Accuracy", val: s.salesEncPct },
+    { name:"Accountability", group:"Behavior", val: gradePct(s.bi2) },
+    { name:"Initiative",     group:"Behavior", val: gradePct(s.bi3) },
+    { name:"Self-Care",      group:"Behavior", val: gradePct(s.bi5) },
+  ].filter(i => isNum(i.val));
 
-  // A new CSR or range starts with every week included.
-  useEffect(() => { setExcluded(new Set()); setExcludeReason(""); }, [selectedCSR, slotKey]);
-
-  // Latest entry for each slot. Rows saved without a year still match (older entries).
-  const rangeSlots = useMemo(() => slots.map(s => ({
-    ...s,
-    rec: rangeRows.find(r => r.month === s.month && r.week === s.week && (r.year == null || Number(r.year) === s.year)) || null,
-    excluded: excluded.has(s.key),
-  })), [slots, rangeRows, excluded]);
-  const usedSlots    = rangeSlots.filter(s => s.rec && !s.excluded);
-  const withData     = rangeSlots.filter(s => s.rec);
-  const rangeStats   = useMemo(() => averageStats(usedSlots.map(s => recordToStats(s.rec))), [usedSlots]);
-  const excludedList = rangeSlots.filter(s => s.excluded);
-  const toggleExclude = (key) => setExcluded(prev => { const n = new Set(prev); n.has(key) ? n.delete(key) : n.add(key); return n; });
-
-  const rangeTitle = slots.length
-    ? `${slots[0].label} ${slots[0].year} – ${slots[slots.length - 1].label} ${slots[slots.length - 1].year}`
-    : "";
-  const rangeNote = excludedList.length
-    ? `Excluded from the average: ${excludedList.map(s => s.label).join(", ")}${excludeReason.trim() ? ` — ${excludeReason.trim()}` : " (no reason given)"}.`
-    : null;
-  const rangeTeams = [...new Set(usedSlots.flatMap(s => Array.isArray(s.rec.teams) ? s.rec.teams : []).filter(Boolean))];
-
-  const handleSaveImage = async () => {
-    if (isRange) {
-      if (!rangeStats) return;
-      setSaving(true);
-      try {
-        await saveElementAsImage(
-          document.querySelector(".print-area"),
-          `${safeName(selectedCSR)}_${safeName(slots[0].label + "-" + slots[slots.length - 1].label)}_${slots[0].year}_Range_Scorecard.png`,
-        );
-      } catch (e) { alert("Could not save image: " + (e?.message || e)); }
-      finally { setSaving(false); }
-      return;
-    }
-    if (!record) return;
-    setSaving(true);
-    try {
-      await saveElementAsImage(
-        document.querySelector(".print-area"),
-        `${safeName(selectedCSR)}_${selectedMonth}_${year}_${safeName(selectedWeek)}_Scorecard.png`,
-      );
-    } catch (e) {
-      alert("Could not save image: " + (e?.message || e));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  // ── Styles (same top bar as the Monthly dashboard) ──
-  const iStyle = {
-    background:"#fff", border:"1.5px solid #e2e8f0", borderRadius:8,
-    color:"#1e293b", padding:"8px 12px", fontSize:13, outline:"none",
-    fontFamily:"inherit", boxShadow:"0 1px 3px rgba(0,0,0,0.06)",
-  };
-  const btnStyle = {
-    background:"#fff", color:"#1e3a8a", border:"1.5px solid #1e3a8a", borderRadius:8,
-    padding:"6px 12px", fontSize:12, fontWeight:700, cursor:"pointer",
-    fontFamily:"inherit", whiteSpace:"nowrap",
-  };
-
-  const toggleBtn = (active) => ({
-    padding:"6px 14px", fontSize:12, fontWeight:700, border:"none", cursor:"pointer",
-    fontFamily:"inherit", background: active ? "#1e3a8a" : "transparent",
-    color: active ? "#fff" : "#475569", borderRadius:6,
+  const merged = [];
+  items.forEach(i => {
+    const twin = i.group && merged.find(m => m.group === i.group && Math.abs(m.val - i.val) < 0.005);
+    if (twin) twin.names.push(i.name);
+    else merged.push({ ...i, names:[i.name] });
   });
+  const pool = merged.map(m => ({ label: m.group ? `${m.group}: ${m.names.join(" & ")}` : m.name, val: m.val }));
 
-  const teams = Array.isArray(record?.teams) ? record.teams.filter(Boolean) : [];
-  const status = getStatus((isRange ? rangeStats?.finalScore : stats?.finalScore) ?? null);
-  const yearOptions = [thisYear - 2, thisYear - 1, thisYear];
+  const strengths = [...pool].sort((a,b) => b.val - a.val).slice(0, 3);
+  const focus = pool.filter(p => !strengths.includes(p)).sort((a,b) => a.val - b.val).slice(0, 4);
+  return { strengths, focus };
+}
+
+function ScCell({ children, first }) {
+  return (
+    <div style={{ height:"74%", minWidth:0, display:"flex", flexDirection:"column", justifyContent:"center", gap:4,
+      padding: first ? "0 16px 0 0" : "0 16px", borderLeft: first ? "none" : `2px solid ${SC.line}` }}>
+      {children}
+    </div>
+  );
+}
+
+function ScMark({ ok, near, size=26 }) {
+  const look = ok ? { bg:SC.goodChip, fg:SC.good, ch:"✓" } : near ? { bg:SC.warnBg, fg:SC.warn, ch:"!" } : { bg:"#fbd9c9", fg:SC.bad, ch:"✕" };
+  return (
+    <span style={{ width:size, height:size, borderRadius:999, flexShrink:0, display:"inline-flex", alignItems:"center", justifyContent:"center",
+      background:look.bg, color:look.fg, fontSize:size*0.62, fontWeight:900, lineHeight:1 }}>
+      {look.ch}
+    </span>
+  );
+}
+
+function ScWeek({ week, label, rec, current, excluded, compact }) {
+  const score = rec ? parseFloat(rec.final_score) : null;
+  const has = isNum(score);
+  const ok = has && scorePasses(score);
+  const wb = has ? overallBand(scoreToPct(Number(score.toFixed(2)))) : "none";   // same 3 colours as the overall result
+  const fg = excluded ? SC.faint : { none:SC.faint, pass:SC.good, near:SC.warn, fail:SC.bad }[wb];
+  const badge = excluded ? "EXCLUDED" : !has ? "NO DATA" : compact ? (ok ? "MEETS" : "BELOW") : ok ? "MEETS STANDARD" : "BELOW STANDARD";
+  return (
+    <div style={{ position:"relative", flex:1, minWidth:0, height:112, borderRadius:12, display:"flex", flexDirection:"column", alignItems:"center", justifyContent:"center", gap: compact ? 5 : 6,
+      background: excluded ? "repeating-linear-gradient(135deg,#f6f7fa 0 8px,#eef1f5 8px 16px)" : ok ? SC.goodBg : current ? "#f3f5fa" : "transparent",
+      border: current ? `3px solid ${SC.navy}` : excluded ? `1.5px dashed ${SC.line}` : `1.5px solid ${ok ? SC.goodBd : "transparent"}` }}>
+      {current && (
+        <div style={{ position:"absolute", top:-13, padding:"2px 10px", borderRadius:999, background:SC.navy, color:"#fff", fontSize:12, fontWeight:800, letterSpacing:"0.06em" }}>THIS WEEK</div>
+      )}
+      <div style={{ fontSize: compact ? 17 : 21, fontWeight:800, color: excluded ? SC.faint : SC.navy, whiteSpace:"nowrap" }}>{(label || week).toUpperCase()}</div>
+      <div style={{ fontSize: compact ? 27 : 32, fontWeight:900, lineHeight:1, color:fg, textDecoration: excluded && has ? "line-through" : "none", whiteSpace:"nowrap" }}>
+        {has ? score.toFixed(2) : "—"} / 5
+      </div>
+      <div style={{ display:"inline-flex", alignItems:"center", gap:6, padding: compact ? "3px 10px" : "4px 12px", borderRadius:999, whiteSpace:"nowrap",
+        background: excluded || !has ? "#eef1f5" : ok ? SC.goodChip : wb === "near" ? SC.warnBg : SC.badBg, fontSize: compact ? 12.5 : 14, fontWeight:800, color: excluded ? SC.muted : SC.navy }}>
+        {has && !excluded && <ScMark ok={ok} near={wb === "near"} size={compact ? 16 : 18} />}
+        {badge}
+      </div>
+    </div>
+  );
+}
+
+function ScHighlights({ title, sub, bg, color, items, empty }) {
+  return (
+    <div style={{ minWidth:0 }}>
+      <div style={{ background:bg, borderRadius:999, padding:"9px 20px", marginBottom:10, ...ellipsis }}>
+        <span style={{ fontSize:21, fontWeight:900, color:SC.navy, textTransform:"uppercase" }}>{title} </span>
+        <span style={{ fontSize:17, color:SC.ink }}>{sub}</span>
+      </div>
+      {items.length ? items.map(it => (
+        <div key={it.label} style={{ display:"flex", justifyContent:"space-between", alignItems:"baseline", gap:12, padding:"5px 16px" }}>
+          <span style={{ fontSize:20, fontWeight:600, color:SC.navy, minWidth:0, ...ellipsis }}>{it.label}</span>
+          <span style={{ fontSize:24, fontWeight:800, color, flexShrink:0 }}>{fmtPct(it.val)}</span>
+        </div>
+      )) : <div style={{ fontSize:17, color:SC.faint, padding:"6px 16px" }}>{empty}</div>}
+    </div>
+  );
+}
+
+/**
+ * kind:            "monthly" | "weekly"
+ * csr:             CSR name
+ * period:          e.g. "November 2026" or "November 2026 · Week 2"
+ * s:               stats (computeMonthStats or recordToStats shape)
+ * isMonthlySource: monthly only — data came from one full-month entry
+ * byWeek:          { "Week 1": row, ... } for the weekly-scores row
+ * currentWeek:     weekly only — highlights that week in the row
+ * weekSlots:       range only — [{ key, label, rec, excluded }] shown instead of Weeks 1–4
+ * insight, actionPlan, footer: text for the sidebar note
+ * note:            optional line shown in the sidebar (e.g. which weeks were excluded and why)
+ */
+export function Scorecard({ kind = "monthly", csr, period, s, isMonthlySource = false, byWeek = null, currentWeek = null, weekSlots = null, insight, actionPlan, note, footer }) {
+  const range = kind === "range";           // several weeks averaged (Weekly dashboard → Week Range)
+  const weekly = kind === "weekly" || range;
+  const pct = overallPct(s);
+  const has = pct !== null;
+  const pass = isPassing(pct);
+  const band = overallBand(pct);
+  const gap = has ? pct - PASSING_PCT : null;
+  const verdict = !has ? "NO DATA" : pass ? "PASSED" : "BELOW PASSING";
+  const tone = {
+    none: { fg:SC.muted, bg:"#eef1f5" },
+    pass: { fg:SC.good,  bg:SC.goodBg },   // 90% and up
+    near: { fg:SC.warn,  bg:SC.warnBg },   // 85% – 89.99%
+    fail: { fg:SC.bad,   bg:SC.badBg },    // under 85%
+  }[band];
+  const status = getStatus(s.finalScore);
+
+  // Score row: same bands as the overall result, based on the score as displayed.
+  //   ≥ 4.00/5 (≥ 90%) green · 3.50–3.99 (85–89.99%) orange · < 3.50 (< 85%) red
+  const scoreShown = isNum(s.finalScore) ? Number(s.finalScore.toFixed(2)) : null;
+  const scorePct   = scoreShown === null ? null : round2(scoreToPct(scoreShown));
+  const scoreBand  = overallBand(scorePct);
+  const BAND_LOOK = {
+    none: { fg:SC.faint, bg:"#eef1f5",  bd:SC.line },
+    pass: { fg:SC.good,  bg:SC.goodBg,  bd:SC.goodBd },
+    near: { fg:SC.warn,  bg:SC.warnBg,  bd:"#f6c48a" },
+    fail: { fg:SC.bad,   bg:SC.badBg,   bd:"#f3b4a8" },
+  };
+  const scoreLook = BAND_LOOK[scoreBand];
+  const { strengths, focus } = scorecardHighlights(s);
+
+  // Long names shrink so they always fit on one line.
+  const nameSize = Math.max(30, Math.min(52, Math.floor(700 / (0.66 * Math.max(csr.length, 1)))));
+  const bigPct = (v, base) => { const t = fmtPct(v); return { text:t, size: t.length > 6 ? base - 8 : base }; };
+  const overallTxt = bigPct(pct, 60);
+  const kraTxt = bigPct(scalePct(s.kraTotal), 50);
+  const biTxt  = bigPct(scalePct(s.biScore), 50);
+
+  const basisWord = isMonthlySource ? "Total" : "Avg";
+  const basisTitle = range ? "RANGE AVG BASIS" : weekly ? "WEEKLY BASIS" : `MONTHLY ${basisWord.toUpperCase()} BASIS`;
+  const moneyPrefix = range ? "Avg " : weekly ? "" : `${basisWord} `;
+  const rtsP = isNum(s.rtsRaw) ? s.rtsRaw * 100 : null;
+  const dsrP = isNum(s.dsrRaw) ? s.dsrRaw * 100 : null;
+  const rmoP = ratePct(s.rmoRaw);
+  const upsP = ratePct(s.upsRaw);
+  const B = BASIS_TARGETS;
+  const basis = [
+    { icon:"🚚", label:"RTS %",             val: fmtPct(rtsP),  warn: isNum(rtsP) && rtsP > B.rtsMaxPct },
+    { icon:"✅", label:"Delivery Success",  val: fmtPct(dsrP),  warn: isNum(dsrP) && dsrP < B.dsrMinPct },
+    { icon:"📞", label:"Weekly RMO Rate",   val: fmtPct(rmoP),  warn: isNum(rmoP) && rmoP < B.rmoMinPct },
+    { icon:"⭐", label:"ESC Points",        val: isNum(s.escPoints) ? s.escPoints.toFixed(1) : "—", warn: isNum(s.escPoints) && s.escPoints < B.escMin },
+    { icon:"📈", label:"Conversion (ROAS)", val: isNum(s.convRoas) ? s.convRoas.toFixed(2) : "—",   warn: isNum(s.convRoas) && s.convRoas < B.roasMin },
+    { icon:"🏷️", label:"Upsell Rate",       val: fmtPct(upsP),  warn: isNum(upsP) && upsP < B.upsMinPct },
+    { icon:"📦", label:`${moneyPrefix}Delivered`, val: fmtPeso(s.delivered), money:true },
+    { icon:"↩️", label:`${moneyPrefix}Returned`,  val: fmtPeso(s.returned),  money:true },
+  ];
+  const cats = [
+    { label:"Business Process",   pct: scalePct(s.kraBP) },
+    { label:"Customer",           pct: scalePct(s.kraCust) },
+    { label:"People Development", pct: scalePct(s.kraPlp) },
+    { label:"Financial",          pct: scalePct(s.kraFin) },
+  ];
+  const scoreLabel = range ? "Range Average Score" : weekly ? "Weekly Score" : isMonthlySource ? "Monthly Score" : "Monthly Average Score";
+  const weeksLabel = range ? "Weeks in Range" : weekly ? "Weeks This Month" : "Weekly Scores";
+  const nextNoun = range ? "period" : weekly ? "week" : "month";
+  const footerText = footer ?? (isMonthlySource ? "Monthly entry" : `Weekly average · ${s.weeksPresent}/4 weeks`);
+  const showFullMonth = !weekly && (isMonthlySource || !byWeek);
+  const rule = `1.5px solid ${SC.line}`;
 
   return (
-    <div style={{ minHeight:"100vh", background:"#f6f7fb", fontFamily:"'Inter','DM Sans',system-ui,sans-serif", color:"#1e293b", padding:"0 0 64px" }}>
-
-      {/* ── Top Bar ── */}
-      <div className="no-print" style={{ background:"#fff", borderBottom:"1px solid #e2e8f0", padding:"14px 32px", display:"flex", gap:12, alignItems:"center", flexWrap:"wrap", position:"sticky", top:0, zIndex:50, boxShadow:"0 1px 6px rgba(0,0,0,0.06)" }}>
-        <span style={{ fontSize:16, fontWeight:800, color:"#1e293b", marginRight:4 }}>📆 Weekly Performance Dashboard</span>
-
-        <div style={{ display:"inline-flex", padding:3, background:"#f1f5f9", borderRadius:8, border:"1px solid #e2e8f0" }}>
-          <button style={toggleBtn(!isRange)} onClick={() => { setMode("single"); setError(null); }}>Single Week</button>
-          <button style={toggleBtn(isRange)} onClick={() => { setMode("range"); setError(null); }}>Week Range</button>
+    <div className="print-area" style={{
+      width:CANVAS_W, height:CANVAS_H, boxSizing:"border-box", overflow:"hidden",
+      padding:"24px 32px", background:"#fff", color:SC.ink,
+      fontFamily:"'Inter','DM Sans',system-ui,sans-serif",
+      display:"grid", gridTemplateColumns:`1fr ${SIDEBAR_W}px`, gridTemplateRows:"128px 1fr", columnGap:24, rowGap:14,
+    }}>
+      {/* ── HEADER ── */}
+      <header style={{ gridColumn:"1 / -1", display:"flex", alignItems:"center", gap:28, borderBottom:`2px solid ${SC.line}`, paddingBottom:8 }}>
+        <div style={{ maxWidth:720, minWidth:0 }}>
+          <div style={{ fontSize:24, fontWeight:800, color:SC.navy }}>{range ? "WEEK RANGE" : weekly ? "WEEKLY" : "MONTHLY"} EMPLOYEE SCORECARD</div>
+          <div style={{ fontSize:nameSize, fontWeight:900, color:SC.navy, lineHeight:1.08, ...ellipsis }}>{csr}</div>
+          <div style={{ fontSize:24, fontWeight:600, color:SC.ink, marginTop:2, ...ellipsis }}>{String(period).toUpperCase()}</div>
         </div>
-
-        <select value={selectedCSR} onChange={e => setSelectedCSR(e.target.value)} style={{ ...iStyle, minWidth:220 }}>
-          <option value="">Select CSR…</option>
-          {pickerNames.filter(n => !isInactive(n)).map(n => <option key={n} value={n}>{n}</option>)}
-          {pickerNames.some(isInactive) && (
-            <optgroup label="Inactive (history only)">
-              {pickerNames.filter(isInactive).map(n => <option key={n} value={n}>{n}</option>)}
-            </optgroup>
-          )}
-        </select>
-        {isRange ? (
-          <div style={{ display:"inline-flex", alignItems:"center", gap:6, flexWrap:"wrap" }}>
-            <span style={{ fontSize:12, color:"#64748b", fontWeight:700 }}>From</span>
-            <select value={fromMonth} onChange={e => setFromMonth(e.target.value)} style={{ ...iStyle, minWidth:120 }}>
-              <option value="">Month…</option>
-              {MONTHS.map(m => <option key={m} value={m}>{m}</option>)}
-            </select>
-            <select value={fromWeek} onChange={e => setFromWeek(e.target.value)} style={iStyle}>
-              {WEEKS.map(w => <option key={w} value={w}>{w}</option>)}
-            </select>
-            <span style={{ fontSize:12, color:"#64748b", fontWeight:700 }}>to</span>
-            <select value={toMonth} onChange={e => setToMonth(e.target.value)} style={{ ...iStyle, minWidth:120 }}>
-              <option value="">Month…</option>
-              {MONTHS.map(m => <option key={m} value={m}>{m}</option>)}
-            </select>
-            <select value={toWeek} onChange={e => setToWeek(e.target.value)} style={iStyle}>
-              {WEEKS.map(w => <option key={w} value={w}>{w}</option>)}
-            </select>
-            <select value={startYear} onChange={e => setStartYear(Number(e.target.value))} style={iStyle} title="Year of the first week">
-              {yearOptions.map(y => <option key={y} value={y}>{y}</option>)}
-            </select>
-            {slots.length > 0 && (
-              <span style={{ fontSize:11, color: tooLong ? "#dc2626" : "#94a3b8", fontWeight: tooLong ? 700 : 500 }}>
-                {slots.length} week{slots.length > 1 ? "s" : ""}{slots.length === 4 ? " = 1 month" : ""}{tooLong ? ` · max ${MAX_RANGE_WEEKS}` : ""}
-                {slots[slots.length - 1].year !== slots[0].year ? " · crosses year-end" : ""}
-              </span>
-            )}
-          </div>
-        ) : (
-          <>
-            <select value={selectedMonth} onChange={e => setSelectedMonth(e.target.value)} style={{ ...iStyle, minWidth:140 }}>
-              <option value="">Select month…</option>
-              {MONTHS.map(m => <option key={m} value={m}>{m}</option>)}
-            </select>
-            <select value={selectedWeek} onChange={e => setSelectedWeek(e.target.value)} style={{ ...iStyle, minWidth:120 }}>
-              <option value="">Select week…</option>
-              {WEEKS.map(w => <option key={w} value={w}>{w}</option>)}
-            </select>
-          </>
-        )}
-
-        {isRange && rangeStats && !loading && (
-          <div style={{ marginLeft:"auto", display:"flex", alignItems:"center", gap:10 }}>
-            {isInactive(selectedCSR) && <span style={{ padding:"4px 12px", borderRadius:999, fontSize:11, fontWeight:700, background:"#EEF1F6", border:"1.5px solid #E2E8F3", color:"#6D7892" }}>Inactive CSR</span>}
-            <span style={{ padding:"4px 12px", borderRadius:999, fontSize:11, fontWeight:700, background:status.bg, border:`1.5px solid ${status.border}`, color:status.color }}>
-              {status.label}
-            </span>
-            <span style={{ fontSize:11, color:"#64748b" }}>Average of {usedSlots.length} of {slots.length} weeks</span>
-            <button style={btnStyle} onClick={handleSaveImage} disabled={saving}>{saving ? "⏳ Saving…" : "🖼️ Save as Image"}</button>
-          </div>
-        )}
-
-        {!isRange && record && !loading && (
-          <div style={{ marginLeft:"auto", display:"flex", alignItems:"center", gap:10 }}>
-            {isInactive(selectedCSR) && <span style={{ padding:"4px 12px", borderRadius:999, fontSize:11, fontWeight:700, background:"#EEF1F6", border:"1.5px solid #E2E8F3", color:"#6D7892" }}>Inactive CSR</span>}
-            <span style={{ padding:"4px 12px", borderRadius:999, fontSize:11, fontWeight:700, background:status.bg, border:`1.5px solid ${status.border}`, color:status.color }}>
-              {status.label}
-            </span>
-            <span style={{ fontSize:11, color:"#64748b" }}>
-              {Object.keys(byWeek).length}/4 weeks entered · {selectedMonth}
-            </span>
-            <button style={btnStyle} onClick={handleSaveImage} disabled={saving}>{saving ? "⏳ Saving…" : "🖼️ Save as Image"}</button>
-          </div>
-        )}
-      </div>
-
-      {/* ── Empty / loading / error states ── */}
-      {!selectedCSR && (
-        <div style={{ textAlign:"center", paddingTop:80 }}>
-          <div style={{ fontSize:48, marginBottom:16 }}>📆</div>
-          <p style={{ color:"#64748b", fontSize:16, fontWeight:600 }}>
-            {isRange ? "Select a CSR and a From / To week to see the average for that range." : "Select a CSR, month, and week to view their scorecard."}
-          </p>
+        <div style={{ width:2, alignSelf:"stretch", background:SC.line, margin:"8px 0" }} />
+        <div style={{ flex:1, display:"flex", justifyContent:"center" }}>
+          <div style={{ padding:"8px 46px", borderRadius:999, background:tone.bg, color:tone.fg, fontSize:58, fontWeight:900, whiteSpace:"nowrap" }}>{verdict}</div>
         </div>
-      )}
-      {loading && <div style={{ textAlign:"center", paddingTop:80 }}><p style={{ color:"#64748b" }}>⏳ Loading scorecard…</p></div>}
-      {error && !loading && (
-        <div style={{ textAlign:"center", paddingTop:80 }}>
-          <div style={{ fontSize:40, marginBottom:12 }}>😕</div>
-          <p style={{ color:"#ef4444", fontWeight:600 }}>{error}</p>
-          <p style={{ color:"#94a3b8", fontSize:13, marginTop:8 }}>Try a different CSR, month, or week.</p>
-        </div>
-      )}
+      </header>
 
-      {/* ════════ WEEK RANGE ════════ */}
-      {isRange && selectedCSR && !loading && !error && (
-        tooLong ? (
-          <div style={{ textAlign:"center", paddingTop:80 }}>
-            <p style={{ color:"#ef4444", fontWeight:600 }}>That range is {slots.length} weeks. Pick up to {MAX_RANGE_WEEKS} weeks.</p>
-            <p style={{ color:"#94a3b8", fontSize:13, marginTop:8 }}>Tip: 4 weeks = 1 month (e.g. Nov Week 2 → Dec Week 1).</p>
-          </div>
-        ) : !slots.length ? null : !withData.length ? (
-          <div style={{ textAlign:"center", paddingTop:80 }}>
-            <div style={{ fontSize:40, marginBottom:12 }}>😕</div>
-            <p style={{ color:"#ef4444", fontWeight:600 }}>No weekly entries for {selectedCSR} from {rangeTitle}.</p>
-          </div>
-        ) : (
-          <div style={{ padding:"22px 24px" }}>
-            {/* Include / exclude weeks — not part of the saved image */}
-            <div className="no-print" style={{ maxWidth:1536, margin:"0 auto 12px", background:"#fff", border:"1px solid #e2e8f0", borderRadius:12, padding:"12px 16px", display:"flex", flexDirection:"column", gap:10 }}>
-              <div style={{ display:"flex", alignItems:"center", gap:8, flexWrap:"wrap" }}>
-                <span style={{ fontSize:12, fontWeight:800, color:"#475569", marginRight:4 }}>Weeks in the average:</span>
-                {rangeSlots.map(s => {
-                  const has = !!s.rec, off = s.excluded;
-                  return (
-                    <button key={s.key} onClick={() => has && toggleExclude(s.key)} disabled={!has}
-                      title={!has ? "No entry for this week" : off ? "Click to include again" : "Click to exclude from the average"}
-                      style={{ padding:"5px 12px", borderRadius:999, fontSize:12, fontWeight:700, fontFamily:"inherit", cursor: has ? "pointer" : "default",
-                        border:`1.5px solid ${!has ? "#e2e8f0" : off ? "#fca5a5" : "#86efac"}`,
-                        background: !has ? "#f8fafc" : off ? "#fef2f2" : "#f0fdf4",
-                        color: !has ? "#94a3b8" : off ? "#b91c1c" : "#166534",
-                        textDecoration: off ? "line-through" : "none" }}>
-                      {!has ? "○" : off ? "✕" : "✓"} {s.label}{has ? ` · ${parseFloat(s.rec.final_score).toFixed(2)}` : " · no entry"}
-                    </button>
-                  );
-                })}
-              </div>
-              {excludedList.length > 0 && (
-                <div style={{ display:"flex", alignItems:"center", gap:8, flexWrap:"wrap" }}>
-                  <span style={{ fontSize:12, color:"#b91c1c", fontWeight:700 }}>Reason for excluding {excludedList.map(s => s.label).join(", ")}:</span>
-                  <input value={excludeReason} onChange={e => setExcludeReason(e.target.value.slice(0, 80))} maxLength={80}
-                    placeholder="e.g. on approved leave, system outage" style={{ ...iStyle, flex:1, minWidth:260, padding:"6px 10px", fontSize:12 }} />
-                  <span style={{ fontSize:11, color:"#94a3b8" }}>Shown on the scorecard.</span>
-                </div>
-              )}
+      {/* ── MAIN COLUMN ── */}
+      <main style={{ display:"flex", flexDirection:"column", minWidth:0, minHeight:0 }}>
+        {/* Overall result row */}
+        <div style={{ height:116, flexShrink:0, display:"grid", gridTemplateColumns:"1fr 1.15fr 1fr 1fr", alignItems:"center", borderBottom:rule }}>
+          <ScCell first>
+            <div style={scLabel}>Overall Result</div>
+            <div style={{ fontSize:overallTxt.size, fontWeight:900, lineHeight:1, color: has ? tone.fg : SC.faint }}>{overallTxt.text}</div>
+          </ScCell>
+          <ScCell>
+            <div style={{ fontSize:16.5, fontWeight:700, color:SC.ink, whiteSpace:"nowrap" }}>Passing standard: 4.0/5 or {PASSING_PCT}%</div>
+            <div style={{ fontSize:22, fontWeight:800, lineHeight:1.2, color: has ? tone.fg : SC.faint }}>
+              {has ? `${Math.abs(gap).toFixed(2)} percentage points ${gap >= 0 ? "above" : "below"} passing` : "No overall result yet"}
             </div>
-
-            {rangeStats ? (
-              <ScaledCanvas>
-                <Scorecard
-                  kind="range"
-                  csr={selectedCSR}
-                  period={`${rangeTitle} · ${slots.length} weeks${excludedList.length ? ` (${excludedList.length} excluded)` : ""}`}
-                  s={rangeStats}
-                  weekSlots={rangeSlots}
-                  insight={rangeInsight(rangeStats.finalScore)}
-                  actionPlan={rangeActionPlan(rangeStats.finalScore)}
-                  note={rangeNote}
-                  footer={[rangeTeams.join(" + "), `Avg of ${usedSlots.length}/${slots.length} weeks`].filter(Boolean).join(" · ")}
-                />
-              </ScaledCanvas>
-            ) : (
-              <div style={{ textAlign:"center", paddingTop:60 }}>
-                <p style={{ color:"#ef4444", fontWeight:600 }}>Every week with data is excluded, so there's nothing to average.</p>
-              </div>
-            )}
-          </div>
-        )
-      )}
-
-      {/* ── ONE-PAGE SCORECARD (same 3:2 card as Monthly) ── */}
-      {!isRange && record && stats && !loading && (
-        <div style={{ padding:"22px 24px" }}>
-          <ScaledCanvas>
-            <Scorecard
-              kind="weekly"
-              csr={selectedCSR}
-              period={`${selectedMonth} ${year} · ${selectedWeek}`}
-              s={stats}
-              byWeek={byWeek}
-              currentWeek={selectedWeek}
-              insight={autoInsight(stats.finalScore)}
-              actionPlan={autoActionPlan(stats.finalScore)}
-              footer={[teams.join(" + "), record.quarter].filter(Boolean).join(" · ") || "Weekly entry"}
-            />
-          </ScaledCanvas>
+          </ScCell>
+          <ScCell>
+            <div style={scLabel}>KRA Score</div>
+            <div style={{ fontSize:kraTxt.size, fontWeight:900, lineHeight:1, color:SC.navy }}>{kraTxt.text}</div>
+          </ScCell>
+          <ScCell>
+            <div style={scLabel}>Behavior Score</div>
+            <div style={{ fontSize:biTxt.size, fontWeight:900, lineHeight:1, color:SC.navy }}>{biTxt.text}</div>
+          </ScCell>
         </div>
-      )}
+
+        {/* Score row */}
+        <div style={{ height:66, flexShrink:0, display:"flex", alignItems:"center", gap:28, borderBottom:rule }}>
+          <div style={{ ...scLabel, width:340 }}>{scoreLabel}</div>
+          <div style={{ width:2, height:36, background:SC.line }} />
+          <div style={{ fontSize:46, fontWeight:900, color:scoreLook.fg }}>{scoreShown === null ? "—" : scoreShown.toFixed(2)} / 5</div>
+          {scorePct !== null && (
+            <span title="Equivalent percentage on the grade scale (4.0/5 = 90%)"
+              style={{ padding:"5px 14px", borderRadius:999, background:scoreLook.bg, border:`1.5px solid ${scoreLook.bd}`, color:scoreLook.fg, fontSize:20, fontWeight:900 }}>
+              = {scorePct.toFixed(2)}%
+            </span>
+          )}
+          <span style={{ marginLeft:"auto", padding:"6px 16px", borderRadius:999, background:scoreLook.bg, border:`1.5px solid ${scoreLook.bd}`, color:scoreLook.fg, fontSize:17, fontWeight:800 }}>
+            {status.label}
+          </span>
+        </div>
+
+        {/* Weekly scores row */}
+        <div style={{ height:134, flexShrink:0, display:"flex", alignItems:"center", gap:12, borderBottom:rule }}>
+          <div style={{ ...scLabel, width:200, flexShrink:0, alignSelf:"flex-start", paddingTop:14 }}>{weeksLabel}</div>
+          {showFullMonth ? (
+            <div style={{ flex:1, height:104, borderRadius:12, background:"#eff4ff", border:"1.5px solid #bfd0fb", display:"flex", flexDirection:"column", alignItems:"center", justifyContent:"center", gap:6 }}>
+              <div style={{ fontSize:24, fontWeight:800, color:SC.navy }}>📋 Full month entry · Weeks 1–4 combined</div>
+              <div style={{ fontSize:16, color:SC.muted }}>Submitted via the Monthly Data Entry form, so there are no separate weekly scores.</div>
+            </div>
+          ) : weekSlots ? weekSlots.map(w => <ScWeek key={w.key} week={w.label} label={w.label} rec={w.rec} excluded={w.excluded} compact={weekSlots.length > 4} />)
+            : WEEKS.map(w => <ScWeek key={w} week={w} rec={byWeek ? byWeek[w] : null} current={weekly && w === currentWeek} />)}
+        </div>
+
+        {/* Legend */}
+        <div style={{ height:48, flexShrink:0, margin:"12px 0", display:"flex", alignItems:"center", border:`1.5px solid ${SC.navy}`, borderRadius:10, overflow:"hidden", fontSize:17, color:SC.ink }}>
+          <div style={{ background:SC.navy, color:"#fff", fontWeight:800, fontSize:19, padding:"0 20px", height:"100%", display:"flex", alignItems:"center" }}>LEGEND</div>
+          <div style={{ display:"flex", alignItems:"center", gap:8, padding:"0 16px", ...ellipsis }}>
+            <ScMark ok size={24} /> <span><b>PASSING:</b> 4.0/5 = {PASSING_PCT}% or higher</span>
+          </div>
+          <div style={{ width:1.5, height:26, background:SC.line }} />
+          <div style={{ display:"flex", alignItems:"center", gap:8, padding:"0 16px", ...ellipsis }}>
+            <ScMark near size={24} /> <span><b>NEAR:</b> {NEAR_PASS_PCT}% – {(PASSING_PCT - 0.01).toFixed(2)}%</span>
+          </div>
+          <div style={{ width:1.5, height:26, background:SC.line }} />
+          <div style={{ display:"flex", alignItems:"center", gap:8, padding:"0 16px", ...ellipsis }}>
+            <ScMark ok={false} size={24} /> <span><b>BELOW:</b> under {NEAR_PASS_PCT}%</span>
+          </div>
+        </div>
+
+        {/* Category scores */}
+        <div style={{ height:196, flexShrink:0, borderBottom:rule }}>
+          <div style={{ ...scLabel, fontSize:25, marginBottom:6 }}>Category Scores</div>
+          {cats.map(c => (
+            <div key={c.label} style={{ display:"grid", gridTemplateColumns:"270px 1fr 130px", alignItems:"center", height:33 }}>
+              <span style={{ fontSize:21, fontWeight:600, color:SC.navy, paddingLeft:20 }}>{c.label}</span>
+              <div style={{ height:15, background:SC.track, borderRadius:999, overflow:"hidden" }}>
+                <div style={{ height:"100%", width:`${isNum(c.pct) ? Math.min(c.pct, 100) : 0}%`, background:SC.bar, borderRadius:999 }} />
+              </div>
+              <span style={{ fontSize:22, fontWeight:800, color: isNum(c.pct) ? SC.navy : SC.faint, textAlign:"right" }}>{fmtPct(c.pct)}</span>
+            </div>
+          ))}
+          <div style={{ fontSize:15, fontStyle:"italic", color:SC.muted, textAlign:"center", marginTop:6 }}>
+            Category percentages shown for comparison; the {PASSING_PCT}% passing standard applies to the overall result.
+          </div>
+        </div>
+
+        {/* Strengths / priority focus */}
+        <div style={{ flex:1, minHeight:0, display:"grid", gridTemplateColumns:"1fr 2px 1fr", columnGap:20, paddingTop:14 }}>
+          <ScHighlights title="Strengths:" sub="Areas of strong performance." bg={SC.goodBg} color={SC.good} items={strengths} empty="Not enough KPI data yet." />
+          <div style={{ background:SC.line }} />
+          <ScHighlights title="Priority Focus:" sub={`Areas to improve next ${nextNoun}.`} bg={SC.warnBg} color={SC.warn} items={focus} empty="No other KPIs to review." />
+        </div>
+      </main>
+
+      {/* ── SIDEBAR ── */}
+      <aside style={{ display:"flex", flexDirection:"column", gap:14, minWidth:0, minHeight:0 }}>
+        <div style={{ border:"1.5px solid #c9d1de", borderRadius:16, padding:"10px 14px 4px" }}>
+          <div style={{ background:SC.navy, color:"#fff", borderRadius:10, textAlign:"center", fontSize:25, fontWeight:800, padding:"11px 0", marginBottom:2 }}>
+            {basisTitle}
+          </div>
+          {basis.map((b, i) => (
+            <div key={b.label} style={{ display:"flex", alignItems:"center", gap:12, height:61, padding:"0 4px", borderBottom: i < basis.length - 1 ? rule : "none" }}>
+              <span style={{ fontSize:24, width:30, textAlign:"center", flexShrink:0 }}>{b.icon}</span>
+              <span style={{ fontSize:20, color:SC.ink, flex:1, minWidth:0, ...ellipsis }}>{b.label}</span>
+              <span style={{ fontSize: b.money ? (b.val.length > 12 ? 18 : 22) : 26, fontWeight:800, whiteSpace:"nowrap", color: b.val === "—" ? SC.faint : b.warn ? SC.bad : SC.good }}>{b.val}</span>
+            </div>
+          ))}
+        </div>
+        <div style={{ flex:1, minHeight:0, overflow:"hidden", background:"#f6f8fb", border:rule, borderRadius:16, padding:"14px 18px", display:"flex", flexDirection:"column", gap:10 }}>
+          <div style={{ fontSize:15, fontWeight:800, color:SC.navy, letterSpacing:"0.08em" }}>❝ {range ? "RANGE" : weekly ? "WEEKLY" : "MONTHLY"} INSIGHT</div>
+          <p style={{ fontSize:15, lineHeight:1.45, color:SC.ink, margin:0 }}>{insight}</p>
+          {actionPlan && <p style={{ fontSize:15, lineHeight:1.45, color:SC.ink, margin:0 }}><b style={{ color:SC.navy }}>🎯 Action plan:</b> {actionPlan}</p>}
+          {note && <p style={{ fontSize:13.5, lineHeight:1.4, color:SC.bad, margin:0, padding:"8px 10px", background:"#fff", border:`1px dashed #f3b4a8`, borderRadius:8 }}>⚠ {note}</p>}
+          <div style={{ marginTop:"auto", fontSize:12, color:SC.faint, ...ellipsis }}>
+            {footerText} · Generated {new Date().toLocaleDateString()}
+          </div>
+        </div>
+      </aside>
     </div>
   );
 }
