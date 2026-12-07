@@ -2,20 +2,104 @@ import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { supabase } from "./supabaseClient";
 import { fetchRoster } from "./csrRoster";
 
-function calcRtsPct(d,f,r){const D=parseFloat(d)||0,F=parseFloat(f)||0,R=parseFloat(r)||0,t=D+F+R;return t===0?0:(F+R)/t;}
-function calcDeliverySuccessRate(d,f,r){const D=parseFloat(d)||0,F=parseFloat(f)||0,R=parseFloat(r)||0,t=D+F+R;return t===0?0:D/t;}
-// RTS passing standard: ≤ 18% scores 100%. Above that, the score drops
-// 10 points per extra 1% up to 21%, then 2 points per extra 1%.
-const RTS_PASS=0.18;
-function calcRtsKpiScore(p){if(p<=RTS_PASS)return 1.0;if(p<=RTS_PASS+0.01)return 1.0-(p-RTS_PASS)*10;if(p<=RTS_PASS+0.02)return 0.9-(p-(RTS_PASS+0.01))*10;if(p<=RTS_PASS+0.03)return 0.8-(p-(RTS_PASS+0.02))*10;return Math.max(0,0.7-(p-(RTS_PASS+0.03))*2);}
-function calcEscKpiScore(e){const p=parseFloat(e);if(isNaN(p)||e==="")return null;if(p===0)return 0;if(p===21)return 1;if(p>=18)return 0.857+((p-18)/3)*(1-0.857);if(p>=15)return 0.714+((p-15)/3)*(0.857-0.714);if(p>=12)return 0.571+((p-12)/3)*(0.714-0.571);if(p>=9)return 0.428+((p-9)/3)*(0.571-0.428);if(p>=1)return 0.001+((p-1)/8)*(0.428-0.001);return 0;}
-function calcRmoKpiScore(r){const h=(parseFloat(r)||0)>1?(parseFloat(r)||0)/100:(parseFloat(r)||0);if(h>=0.85)return 1;if(h>=0.75)return 0.9+(h-0.75)/0.1*0.1;if(h>=0.65)return 0.8+(h-0.65)/0.1*0.1;if(h>=0.55)return 0.7+(h-0.55)/0.1*0.1;return 0.5;}
-function calcConversionKpiScore(j){const v=parseFloat(j)||0;if(v>=6)return 1;if(v<=1)return 0.3;return 0.3+((v-1)/5)*0.7;}
-// Delivery Success passing standard: ≥ 82% scores 100%.
-const DSR_PASS=0.82;
-function calcDeliverySuccessKpiScore(g){const v=parseFloat(g)||0;if(v>=DSR_PASS)return 1;if(v>=0.75)return 0.9+(v-0.75)/(DSR_PASS-0.75)*0.1;if(v>=0.65)return 0.8+(v-0.65)/0.1*0.1;if(v>=0.55)return 0.7+(v-0.55)/0.1*0.1;return 0.5;}
-function calcUpsellKpiScore(u){const k=(parseFloat(u)||0)>1?(parseFloat(u)||0)/100:(parseFloat(u)||0);if(k>=0.4)return 1;if(k>=0.35)return 0.9+(k-0.35)/0.05*0.1;if(k>=0.3)return 0.8+(k-0.3)/0.05*0.1;if(k>=0.25)return 0.7+(k-0.25)/0.05*0.1;if(k>=0.2)return 0.6+(k-0.2)/0.05*0.1;if(k>=0.15)return 0.5+(k-0.15)/0.05*0.1;if(k>=0.1)return 0.4+(k-0.1)/0.05*0.1;return 0.2;}
-function kpiScoreToGrade(s){const p=s*100;if(p>=100)return 5;if(p>=90)return 4;if(p>=80)return 3;if(p>=70)return 2;return 1;}
+// ── KPI FORMULAS ──────────────────────────────────────────────────────────────
+// Identical in DataEntryForm.jsx and MonthlyDataEntryForm.jsx.
+// Every KPI scores 100% (Grade 5) when it meets its target, the same targets the
+// dashboards colour green / red:
+//   RTS ≤ 18% · Delivery Success ≥ 82% · RMO ≥ 85% · ESC ≥ 21 · ROAS ≥ 6.0 · Upsell ≥ 30%
+// A blank input gives no score and no suggested grade (and is saved as empty).
+const numOrNull = (v) => { if (v === "" || v === null || v === undefined) return null; const n = parseFloat(v); return isNaN(n) ? null : n; };
+const asRate = (v) => (v > 1 ? v / 100 : v);          // accepts 0.62 or 62
+const r4 = (v) => (v === null || v === undefined ? null : +v.toFixed(4));
+
+function orderTotals(delivered, forReturn, returned) {
+  const d = numOrNull(delivered), f = numOrNull(forReturn), r = numOrNull(returned);
+  if (d === null && f === null && r === null) return null;
+  const D = d || 0, F = f || 0, R = r || 0, total = D + F + R;
+  return total > 0 ? { D, F, R, total } : null;
+}
+function calcRtsPct(delivered, forReturn, returned) { const t = orderTotals(delivered, forReturn, returned); return t ? (t.F + t.R) / t.total : null; }
+function calcDeliverySuccessRate(delivered, forReturn, returned) { const t = orderTotals(delivered, forReturn, returned); return t ? t.D / t.total : null; }
+
+// RTS: ≤ 18% = 100%. Then −10 points per extra 1% up to 21% (= 70%), then −2 points per extra 1%.
+const RTS_PASS = 0.18;
+function calcRtsKpiScore(p) {
+  if (p === null || p === undefined) return null;
+  if (p <= RTS_PASS)        return 1.0;
+  if (p <= RTS_PASS + 0.01) return 1.0 - (p - RTS_PASS) * 10;
+  if (p <= RTS_PASS + 0.02) return 0.9 - (p - (RTS_PASS + 0.01)) * 10;
+  if (p <= RTS_PASS + 0.03) return 0.8 - (p - (RTS_PASS + 0.02)) * 10;
+  return Math.max(0, 0.7 - (p - (RTS_PASS + 0.03)) * 2);
+}
+// ESC: 21 points (the max) = 100%; anything above 21 is capped at 100%.
+function calcEscKpiScore(escPoints) {
+  const pts = numOrNull(escPoints);
+  if (pts === null) return null;
+  if (pts >= 21) return 1;
+  if (pts <= 0)  return 0;
+  if (pts >= 18) return 0.857 + ((pts - 18) / 3) * (1 - 0.857);
+  if (pts >= 15) return 0.714 + ((pts - 15) / 3) * (0.857 - 0.714);
+  if (pts >= 12) return 0.571 + ((pts - 12) / 3) * (0.714 - 0.571);
+  if (pts >= 9)  return 0.428 + ((pts - 9)  / 3) * (0.571 - 0.428);
+  if (pts >= 1)  return 0.001 + ((pts - 1)  / 8) * (0.428 - 0.001);
+  return 0;
+}
+// RMO: ≥ 85% = 100%; 75% = 90%; 65% = 80%; 55% = 70%; under 55% = 50%.
+function calcRmoKpiScore(rmoRate) {
+  const n = numOrNull(rmoRate);
+  if (n === null) return null;
+  const h = asRate(n);
+  if (h >= 0.85) return 1.0;
+  if (h >= 0.75) return 0.90 + (h - 0.75) / 0.10 * 0.10;
+  if (h >= 0.65) return 0.80 + (h - 0.65) / 0.10 * 0.10;
+  if (h >= 0.55) return 0.70 + (h - 0.55) / 0.10 * 0.10;
+  return 0.50;
+}
+// ROAS: ≥ 6.0 = 100%; straight line down to 30% at ROAS 1.0 or less.
+function calcConversionKpiScore(roas) {
+  const j = numOrNull(roas);
+  if (j === null) return null;
+  if (j >= 6) return 1.0;
+  if (j <= 1) return 0.30;
+  return 0.30 + ((j - 1) / 5) * 0.70;
+}
+// Delivery Success: ≥ 82% = 100%; 75% = 90%; 65% = 80%; 55% = 70%; under 55% = 50%.
+const DSR_PASS = 0.82;
+function calcDeliverySuccessKpiScore(g) {
+  if (g === null || g === undefined) return null;
+  if (g >= DSR_PASS) return 1.0;
+  if (g >= 0.75) return 0.90 + (g - 0.75) / (DSR_PASS - 0.75) * 0.10;
+  if (g >= 0.65) return 0.80 + (g - 0.65) / 0.10 * 0.10;
+  if (g >= 0.55) return 0.70 + (g - 0.55) / 0.10 * 0.10;
+  return 0.50;
+}
+// Upsell: ≥ 30% = 100%; each 5 points below the target loses 10 points
+// (25% = 90%, 20% = 80%, 15% = 70%, 10% = 60%, 5% = 50%, 0% = 40%).
+const UPSELL_PASS = 0.30;
+function calcUpsellKpiScore(upsellRate) {
+  const n = numOrNull(upsellRate);
+  if (n === null) return null;
+  const k = Math.max(0, asRate(n));
+  if (k >= UPSELL_PASS) return 1.0;
+  return Math.max(0.40, 1.0 - ((UPSELL_PASS - k) / 0.05) * 0.10);
+}
+// KPI score → grade on the company scale (5 = 100%, 4 = 90%, 3 = 80%, 2 = 70%, 1 = 60% or below, 0 = 0%).
+// Rounded to the 2 decimals shown first, so a score displayed as 90.00% is always Grade 4.
+function kpiScoreToGrade(score) {
+  if (score === null || score === undefined || isNaN(score)) return null;
+  const pct = Math.round(score * 10000) / 100;
+  if (pct <= 0)   return 0;
+  if (pct >= 100) return 5;
+  if (pct >= 90)  return 4;
+  if (pct >= 80)  return 3;
+  if (pct >= 70)  return 2;
+  return 1;
+}
+// Attendance is already entered on the 0–5 scale; round it to a whole grade the dropdown can show.
+function attendanceToGrade(v) {
+  const n = numOrNull(v);
+  return n === null ? null : Math.max(0, Math.min(5, Math.round(n)));
+}
 
 const KPI_SECTIONS = [
   { type:"BUSINESS PROCESS", kraKey:"kra_bp", groups:[
@@ -99,12 +183,12 @@ function ratingLabel(s){if(s===null)return"—";if(s>=4.5)return"Outstanding";if
 function ratingColor(s){if(s===null)return T.faint;if(s>=4.5)return"#16a34a";if(s>=3.5)return"#65a30d";if(s>=2.5)return"#d97706";if(s>=1.5)return"#ea580c";if(s>=0.5)return"#dc2626";return T.muted;}
 function buildInitialGrades(){const g={};KPI_SECTIONS.forEach(s=>s.groups.forEach(gr=>gr.subs.forEach(sub=>{g[sub.id]="";})));BEHAVIOURAL_INDICATORS.forEach(b=>{g[b.id]="";});return g;}
 function getQuarterFromMonth(m){for(const[q,ms]of Object.entries(QUARTERS)){if(ms.includes(m))return q;}return"";}
-function pct(v){return v!==null?(v*100).toFixed(1)+"%":"—";}
+function pct(v){return v!==null&&v!==undefined?(v*100).toFixed(2)+"%":"—";}
 
 function GradeSelect({value,onChange,id,suggested,disabled}){
   return(
     <div style={{display:"flex",alignItems:"center",gap:6}}>
-      {suggested&&!disabled&&(
+      {suggested!=null&&!disabled&&(
         <span style={{fontSize:10,padding:"2px 7px",borderRadius:4,background:"#eff6ff",color:"#1d4ed8",fontWeight:700,whiteSpace:"nowrap",border:"1px solid #bfdbfe"}}>💡 {suggested}</span>
       )}
       <select value={value} onChange={e=>onChange(id,e.target.value)} disabled={disabled} style={{width:82,padding:"5px 6px",border:value?`1.5px solid ${T.accent}`:`1.5px solid ${T.border}`,borderRadius:6,background:disabled?T.surface2:T.surface,color:disabled?T.faint:value?T.accent2:T.muted,fontSize:12,cursor:disabled?"not-allowed":"pointer",outline:"none",fontWeight:value?700:400}}>
@@ -155,7 +239,7 @@ function SectionBlock({section,grades,onChange,suggestedGrades,disabled}){
                 <span style={{fontSize:10,color:T.faint,minWidth:36,fontWeight:600}}>{sub.id}</span>
                 <span style={{flex:1,fontSize:12,color:T.muted,lineHeight:1.5}}>{sub.label}</span>
                 <span style={{fontSize:10,color:T.faint,minWidth:55,textAlign:"right"}}>W: {(sub.weight*100).toFixed(0)}%</span>
-                <GradeSelect value={grades[sub.id]} onChange={onChange} id={sub.id} suggested={sub.kpiBasisKey&&suggestedGrades[sub.kpiBasisKey]?suggestedGrades[sub.kpiBasisKey]:null} disabled={disabled}/>
+                <GradeSelect value={grades[sub.id]} onChange={onChange} id={sub.id} suggested={sub.kpiBasisKey&&suggestedGrades[sub.kpiBasisKey]!=null?suggestedGrades[sub.kpiBasisKey]:null} disabled={disabled}/>
               </div>
             ))}
           </div>
@@ -405,11 +489,12 @@ export default function DataEntryForm({user}){
     const dsr=calcDeliverySuccessRate(basis.delivered,basis.forReturn,basis.returned);
     const rtsKpiScore=calcRtsKpiScore(rtsPct);
     const dsrKpiScore=calcDeliverySuccessKpiScore(dsr);
-    const rmoKpiScore=calcRmoKpiScore(parseFloat(basis.weeklyRmoRate)||0);
-    const conversionKpiScore=calcConversionKpiScore(parseFloat(basis.conversionRoas)||0);
-    const escKpiScore=calcEscKpiScore(parseFloat(basis.escPoints)||0);
-    const upsellKpiScore=calcUpsellKpiScore(parseFloat(basis.upsellRate)||0);
-    const attScore=parseFloat(basis.attendanceKpiScore)||null;
+    // Blank inputs stay blank (null) instead of being treated as 0.
+    const rmoKpiScore=calcRmoKpiScore(basis.weeklyRmoRate);
+    const conversionKpiScore=calcConversionKpiScore(basis.conversionRoas);
+    const escKpiScore=calcEscKpiScore(basis.escPoints);
+    const upsellKpiScore=calcUpsellKpiScore(basis.upsellRate);
+    const attScore=attendanceToGrade(basis.attendanceKpiScore);
     return{rtsPct,dsr,rtsKpiScore,dsrKpiScore,rmoKpiScore,conversionKpiScore,escKpiScore,upsellKpiScore,rtsGrade:kpiScoreToGrade(rtsKpiScore),dsrGrade:kpiScoreToGrade(dsrKpiScore),rmoGrade:kpiScoreToGrade(rmoKpiScore),conversionGrade:kpiScoreToGrade(conversionKpiScore),escGrade:kpiScoreToGrade(escKpiScore),upsellGrade:kpiScoreToGrade(upsellKpiScore),attendanceGrade:attScore};
   },[basis]);
 
@@ -417,7 +502,7 @@ export default function DataEntryForm({user}){
 
   const handleApplySuggested=useCallback(()=>{
     if(isReadOnly)return;
-    setGrades(prev=>{const next={...prev};KPI_SECTIONS.forEach(s=>s.groups.forEach(g=>g.subs.forEach(sub=>{if(sub.kpiBasisKey&&suggestedGrades[sub.kpiBasisKey])next[sub.id]=String(suggestedGrades[sub.kpiBasisKey]);})));BEHAVIOURAL_INDICATORS.forEach(bi=>{if(bi.kpiBasisKey&&suggestedGrades[bi.kpiBasisKey])next[bi.id]=String(suggestedGrades[bi.kpiBasisKey]);});return next;});
+    setGrades(prev=>{const next={...prev};KPI_SECTIONS.forEach(s=>s.groups.forEach(g=>g.subs.forEach(sub=>{if(sub.kpiBasisKey&&suggestedGrades[sub.kpiBasisKey]!=null)next[sub.id]=String(suggestedGrades[sub.kpiBasisKey]);})));BEHAVIOURAL_INDICATORS.forEach(bi=>{if(bi.kpiBasisKey&&suggestedGrades[bi.kpiBasisKey]!=null)next[bi.id]=String(suggestedGrades[bi.kpiBasisKey]);});return next;});
   },[suggestedGrades,isReadOnly]);
 
   const kraScores={};
@@ -437,7 +522,7 @@ export default function DataEntryForm({user}){
     const kp={};KPI_SECTIONS.forEach(s=>{kp[s.kraKey]=kraScores[s.type]!==null?+kraScores[s.type].toFixed(4):null;});
     const quarter=getQuarterFromMonth(selectedMonth);
     const year=periodFrom?new Date(periodFrom).getFullYear():new Date().getFullYear();
-    return{csr_name:resolvedName,teams:selectedTeams,period_from:periodFrom||null,period_to:periodTo||null,month:selectedMonth,week,year,quarter,...gp,...kp,kra_total:kraTotal!==null?+kraTotal.toFixed(4):null,bi_score:biScore!==null?+biScore.toFixed(4):null,final_score:finalScore!==null?+finalScore.toFixed(4):null,delivered:parseFloat(basis.delivered)||null,for_return:parseFloat(basis.forReturn)||null,returned:parseFloat(basis.returned)||null,attendance_kpi_score:parseFloat(basis.attendanceKpiScore)||null,weekly_rmo_rate:parseFloat(basis.weeklyRmoRate)||null,esc_points:parseFloat(basis.escPoints)||null,conversion_roas:parseFloat(basis.conversionRoas)||null,upsell_rate:parseFloat(basis.upsellRate)||null,rts_pct:+computed.rtsPct.toFixed(4),delivery_success_rate:+computed.dsr.toFixed(4),rts_kpi_score:+computed.rtsKpiScore.toFixed(4),esc_kpi_score:+(computed.escKpiScore||0).toFixed(4),rmo_kpi_score:+computed.rmoKpiScore.toFixed(4),conversion_kpi_score:+computed.conversionKpiScore.toFixed(4),delivery_success_kpi_score:+computed.dsrKpiScore.toFixed(4),upsell_kpi_score:+computed.upsellKpiScore.toFixed(4),supervisor_remarks:supervisorRemarks,employee_comments:employeeComments,last_updated_by:user?.email||"unknown",last_updated_at:new Date().toISOString(),status};
+    return{csr_name:resolvedName,teams:selectedTeams,period_from:periodFrom||null,period_to:periodTo||null,month:selectedMonth,week,year,quarter,...gp,...kp,kra_total:kraTotal!==null?+kraTotal.toFixed(4):null,bi_score:biScore!==null?+biScore.toFixed(4):null,final_score:finalScore!==null?+finalScore.toFixed(4):null,delivered:numOrNull(basis.delivered),for_return:numOrNull(basis.forReturn),returned:numOrNull(basis.returned),attendance_kpi_score:numOrNull(basis.attendanceKpiScore),weekly_rmo_rate:numOrNull(basis.weeklyRmoRate),esc_points:numOrNull(basis.escPoints),conversion_roas:numOrNull(basis.conversionRoas),upsell_rate:numOrNull(basis.upsellRate),rts_pct:r4(computed.rtsPct),delivery_success_rate:r4(computed.dsr),rts_kpi_score:r4(computed.rtsKpiScore),esc_kpi_score:r4(computed.escKpiScore),rmo_kpi_score:r4(computed.rmoKpiScore),conversion_kpi_score:r4(computed.conversionKpiScore),delivery_success_kpi_score:r4(computed.dsrKpiScore),upsell_kpi_score:r4(computed.upsellKpiScore),supervisor_remarks:supervisorRemarks,employee_comments:employeeComments,last_updated_by:user?.email||"unknown",last_updated_at:new Date().toISOString(),status};
   };
 
   const handleSave=async(saveStatus)=>{
@@ -615,7 +700,7 @@ export default function DataEntryForm({user}){
             <div key={bi.id} style={{display:"flex",alignItems:"center",gap:8,padding:"9px 16px",borderBottom:si<BEHAVIOURAL_INDICATORS.length-1?`1px solid ${T.border}`:"none",background:si%2===0?T.surface:T.surface2}}>
               <span style={{flex:1,fontSize:12,color:T.muted,lineHeight:1.5}}>{bi.label}</span>
               <span style={{fontSize:10,color:T.faint,minWidth:40,textAlign:"right"}}>W: {(bi.weight*100).toFixed(0)}%</span>
-              <GradeSelect value={grades[bi.id]} onChange={handleGrade} id={bi.id} suggested={bi.kpiBasisKey&&suggestedGrades[bi.kpiBasisKey]?suggestedGrades[bi.kpiBasisKey]:null} disabled={isReadOnly}/>
+              <GradeSelect value={grades[bi.id]} onChange={handleGrade} id={bi.id} suggested={bi.kpiBasisKey&&suggestedGrades[bi.kpiBasisKey]!=null?suggestedGrades[bi.kpiBasisKey]:null} disabled={isReadOnly}/>
             </div>
           ))}
         </div>
