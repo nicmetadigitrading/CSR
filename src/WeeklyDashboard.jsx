@@ -55,7 +55,7 @@ function rangeInsight(score) {
   if (score === null) return "Insufficient data for the selected weeks.";
   if (score >= 4.5) return "Outstanding across the selected weeks. Keep the standard and help mentor teammates.";
   if (score >= 4.0) return "Passing across the selected weeks. Stay consistent and lift the weakest KPI.";
-  if (score >= 3.5) return "Near passing for this period. Focus on consistency to cross the 90% mark.";
+  if (score >= 3.5) return "Near passing for this period. Focus on consistency to reach the 4.00 passing mark.";
   if (score >= 3.0) return "Below target for this period. A structured coaching plan is recommended.";
   return "Critical for this period. Immediate coaching and close TL follow-up are needed.";
 }
@@ -75,6 +75,7 @@ export default function WeeklyDashboard() {
   const [selectedMonth, setSelectedMonth] = useState("");
   const [selectedWeek,  setSelectedWeek]  = useState("");
   const [monthRows, setMonthRows] = useState([]);   // every entry for this CSR + month
+  const [prevMonthRows, setPrevMonthRows] = useState([]);   // previous month — only used for Week 1's "last week"
   const [loading,   setLoading]   = useState(false);
   const [error,     setError]     = useState(null);
   const [saving,    setSaving]    = useState(false);
@@ -140,16 +141,19 @@ export default function WeeklyDashboard() {
     if (isRange || !selectedCSR || !selectedMonth || !selectedWeek) return;
     let cancelled = false;
     (async () => {
-      setLoading(true); setError(null); setMonthRows([]);
+      setLoading(true); setError(null); setMonthRows([]); setPrevMonthRows([]);
+      const prevMonth = MONTHS[(MONTHS.indexOf(selectedMonth) + 11) % 12];
       const { data, error: err } = await supabase
         .from("performance_entries").select("*")
-        .eq("csr_name", selectedCSR).eq("month", selectedMonth)
+        .eq("csr_name", selectedCSR).in("month", [selectedMonth, prevMonth])
         .order("created_at", { ascending: false });
       if (cancelled) return;
       if (err) setError(err.message);
       else {
-        setMonthRows(data || []);
-        if (!(data || []).some(r => r.week === selectedWeek)) setError("No record found for this selection.");
+        const rows = data || [];
+        setMonthRows(rows.filter(r => r.month === selectedMonth));
+        setPrevMonthRows(prevMonth === selectedMonth ? [] : rows.filter(r => r.month === prevMonth));
+        if (!rows.some(r => r.month === selectedMonth && r.week === selectedWeek)) setError("No record found for this selection.");
       }
       setLoading(false);
     })();
@@ -165,6 +169,17 @@ export default function WeeklyDashboard() {
 
   const record = byWeek[selectedWeek] || null;
   const stats  = useMemo(() => recordToStats(record), [record]);
+
+  // "Last week": the week before in this month, or Week 4 of the previous month (previous year for January).
+  const { prevRecord, prevLabel } = useMemo(() => {
+    const wi = WEEKS.indexOf(selectedWeek);
+    if (wi > 0) return { prevRecord: byWeek[WEEKS[wi - 1]] || null, prevLabel: `Wk ${wi}` };
+    if (wi !== 0) return { prevRecord: null, prevLabel: null };
+    const pm = MONTHS[(MONTHS.indexOf(selectedMonth) + 11) % 12];
+    const wantYear = record?.year ? Number(record.year) - (selectedMonth === "January" ? 1 : 0) : null;
+    const r = prevMonthRows.find(x => x.week === "Week 4" && (wantYear === null || x.year == null || Number(x.year) === wantYear)) || null;
+    return { prevRecord: r, prevLabel: `${pm.slice(0, 3)} Wk 4` };
+  }, [selectedWeek, selectedMonth, byWeek, prevMonthRows, record]);
 
   const year = useMemo(() => {
     if (record && record.year) return record.year;
@@ -213,9 +228,10 @@ export default function WeeklyDashboard() {
   const excludedList = rangeSlots.filter(s => s.excluded);
   const toggleExclude = (key) => setExcluded(prev => { const n = new Set(prev); n.has(key) ? n.delete(key) : n.add(key); return n; });
 
-  const rangeTitle = slots.length
-    ? `${slots[0].label} ${slots[0].year} – ${slots[slots.length - 1].label} ${slots[slots.length - 1].year}`
-    : "";
+  const rangeTitle = !slots.length ? ""
+    : slots[0].year === slots[slots.length - 1].year
+      ? `${slots[0].label} – ${slots[slots.length - 1].label} ${slots[0].year}`
+      : `${slots[0].label} ${slots[0].year} – ${slots[slots.length - 1].label} ${slots[slots.length - 1].year}`;
   const rangeNote = excludedList.length
     ? `Excluded from the average: ${excludedList.map(s => s.label).join(", ")}${excludeReason.trim() ? ` — ${excludeReason.trim()}` : " (no reason given)"}.`
     : null;
@@ -423,13 +439,14 @@ export default function WeeklyDashboard() {
                 <Scorecard
                   kind="range"
                   csr={selectedCSR}
-                  period={`${rangeTitle} · ${slots.length} weeks${excludedList.length ? ` (${excludedList.length} excluded)` : ""}`}
+                  team={rangeTeams.join(" + ")}
+                  period={`${rangeTitle} · ${slots.length} weeks`}
                   s={rangeStats}
                   weekSlots={rangeSlots}
                   insight={rangeInsight(rangeStats.finalScore)}
                   actionPlan={rangeActionPlan(rangeStats.finalScore)}
                   note={rangeNote}
-                  footer={[rangeTeams.join(" + "), `Avg of ${usedSlots.length}/${slots.length} weeks`].filter(Boolean).join(" · ")}
+                  footer={`Average of ${usedSlots.length} of ${slots.length} weeks`}
                 />
               </ScaledCanvas>
             ) : (
@@ -448,13 +465,16 @@ export default function WeeklyDashboard() {
             <Scorecard
               kind="weekly"
               csr={selectedCSR}
+              team={teams.join(" + ")}
+              prevRecord={prevRecord}
+              prevLabel={prevLabel}
               period={`${selectedMonth} ${year} · ${selectedWeek}`}
               s={stats}
               byWeek={byWeek}
               currentWeek={selectedWeek}
               insight={autoInsight(stats.finalScore)}
               actionPlan={autoActionPlan(stats.finalScore)}
-              footer={[teams.join(" + "), record.quarter].filter(Boolean).join(" · ") || "Weekly entry"}
+              footer={record.quarter ? `${record.quarter} ${year}` : "Weekly entry"}
             />
           </ScaledCanvas>
         </div>
