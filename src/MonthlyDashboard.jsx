@@ -123,6 +123,7 @@ function computeMonthStats(weeklyRecords, monthlyRecord) {
       bi1:          parseFloat(r.bi1)          || null,
       bi2:          parseFloat(r.bi2)          || null,
       bi3:          parseFloat(r.bi3)          || null,
+      bi4:          parseFloat(r.bi4)          || null,
       bi5:          parseFloat(r.bi5)          || null,
       rmoKpi:       parseFloat(r.rmo_kpi_score)              || null,
       rtsKpi:       parseFloat(r.rts_kpi_score)              || null,
@@ -177,7 +178,7 @@ function computeMonthStats(weeklyRecords, monthlyRecord) {
     kraCust:    avgF("kra_customer"),
     kraPlp:     avgF("kra_people"),
     kraFin:     avgF("kra_financial"),
-    bi1: avgF("bi1"), bi2: avgF("bi2"), bi3: avgF("bi3"), bi5: avgF("bi5"),
+    bi1: avgF("bi1"), bi2: avgF("bi2"), bi3: avgF("bi3"), bi4: avgF("bi4"), bi5: avgF("bi5"),
     rmoKpi:  avgF("rmo_kpi_score"),
     rtsKpi:  avgF("rts_kpi_score"),
     convKpi: avgF("conversion_kpi_score"),
@@ -206,7 +207,7 @@ function computeMonthStats(weeklyRecords, monthlyRecord) {
 
 const AVG_KEYS = [
   "finalScore","kraTotal","biScore","kraBP","kraCust","kraPlp","kraFin",
-  "bi1","bi2","bi3","bi5","rmoKpi","rtsKpi","convKpi","dsrKpi","upsKpi","escKpi",
+  "bi1","bi2","bi3","bi4","bi5","rmoKpi","rtsKpi","convKpi","dsrKpi","upsKpi","escKpi",
   "rmoScore","rtsScore","convScore","dsrScore","upsScore",
   "escPoints","convRoas","rtsRaw","dsrRaw","rmoRaw","upsRaw",
 ];
@@ -982,6 +983,14 @@ export default function MonthlyDashboard({ user }) {
     return mi > now.getMonth() ? now.getFullYear() - 1 : now.getFullYear();
   }, [monthlyRecord, weeklyRecords, selectedMonth]);
 
+  // Team(s) for the report card header: from the monthly entry, else the latest weekly entry.
+  const scorecardTeam = useMemo(() => {
+    const rows = [monthlyRecord, ...[...weeklyRecords].reverse()].filter(Boolean);
+    const withTeams = rows.find(r => (Array.isArray(r.teams) && r.teams.length) || r.team);
+    if (!withTeams) return "";
+    return Array.isArray(withTeams.teams) && withTeams.teams.length ? withTeams.teams.filter(Boolean).join(" + ") : withTeams.team;
+  }, [monthlyRecord, weeklyRecords]);
+
   // ── Exports ──
   const exportCsrCSV = () => {
     if (!quarterly) return;
@@ -1279,6 +1288,7 @@ export default function MonthlyDashboard({ user }) {
                 <Scorecard
                   kind="monthly"
                   csr={selectedCSR}
+                  team={scorecardTeam}
                   period={`${selectedMonth} ${scorecardYear}`}
                   s={monthly}
                   isMonthlySource={isMonthlySource}
